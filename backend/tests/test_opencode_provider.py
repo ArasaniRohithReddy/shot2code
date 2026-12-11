@@ -1,0 +1,594 @@
+"""OpenCode local-service provider: discovery, catalog and session bridge.
+
+The live service cannot be a test dependency, so HTTP is faked with an
+httpx MockTransport and the SSE feed is replaced with a canned async
+iterator. What these pin down is shot2code's contract: discovery never
+returns a password, the catalog only offers curated vision models the
+running service still lists (with hedged free-tier wording), and a session
+is created tool-less with the flattened prompt and screenshot attachments.
+"""
+
+import base64
+import json
+from typing import Any
+
+import httpx
+import pytest
+
+import opencode_client
+from agent.providers import opencode as opencode_provider_module
+from agent.providers.factory import create_provider_session
+from agent.providers.opencode import (
+    OpencodeProviderSession,
+    _assistant_text_and_error,
+    build_opencode_prompt,
+)
+from integrations.config import parse_opencode_selection_id
+from llm import Llm
+from model_catalog import (
+    OPENCODE_FREE_MODELS_NOTE,
+    LiveOpencodeModel,
+    ProviderCredentials,
+    build_catalog,
+    filter_run_specs,
+    parse_model_selections,
+)
+from opencode_client import (
+    OpencodeEndpoint,
+    OpencodeGenerationError,
+    OpencodeUnavailableError,
+    discover_opencode_endpoint,
+    is_offerable_free_vision_model,
+)
+
+
+FAKE_ENDPOINT = OpencodeEndpoint(
+    base_url="http://127.0.0.1:4096", password="test-password", version="2.0.0"
+)
+
+MODEL_PAYLOAD: dict[str, Any] = {
+    "data": [
+        {
+            "id": "muse-ember-1.1-free",
+            "providerID": "opencode",
+            "name": "Muse Ember 1.1 Free",
+            "type": "chat",
+            "enabled": True,
+            "capabilities": {"input": ["text", "image", "video"], "tools": True},
+            "cost": [{"input": 0, "output": 0}],
+        },
+        {
+            "id": "big-pickle",
+            "providerID": "opencode",
+            "name": "Big Pickle",
+            "type": "chat",
+            "enabled": True,
+            "capabilities": {"input": ["text"], "tools": True},
+            "cost": [{"input": 0, "output": 0}],
+        },
+        {
+            "id": "brand-new-vision-free",
+            "providerID": "opencode",
+            "name": "Brand New Vision Free",
+            "type": "chat",
+            "enabled": True,
+            "capabilities": {"input": ["text", "image"], "tools": True},
+            "cost": [{"input": 0, "output": 0}],
+        },
+        {
+            "id": "priced-vision",
+            "providerID": "opencode",
+            "name": "Priced Vision",
+            "type": "chat",
+            "enabled": True,
+            "capabilities": {"input": ["text", "image"], "tools": True},
+            "cost": [{"input": 2, "output": 10}],
+        },
+        {
+            "id": "someone-elses-model",
+            "providerID": "anthropic",
+            "name": "Someone Else's",
+            "type": "chat",
+            "enabled": True,
+            "capabilities": {"input": ["text", "image"], "tools": True},
+            "cost": [{"input": 3, "output": 15}],
+        },
+    ]
+}
+
+
+def _mock_client_factory(calls: list[httpx.Request], payloads: dict[str, Any]):
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        key = f"{request.method} {request.url.path}"
+        if key in payloads:
+            status, body = payloads[key]
+            return httpx.Response(status, json=body) if body is not None else httpx.Response(status)
+        return httpx.Response(404, json={"message": "no fixture"})
+
+    transport = httpx.MockTransport(handler)
+
+    def make_client(endpoint: OpencodeEndpoint, *, timeout: float = 900.0) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=endpoint.base_url,
+            headers=endpoint.headers(),
+            transport=transport,
+            timeout=timeout,
+        )
+
+    return make_client
+
+
+class TestDiscovery:
+    def test_env_override_wins(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("OPENCODE_BASE_URL", "http://127.0.0.1:7777/")
+        monkeypatch.setenv("OPENCODE_PASSWORD", "pw")
+        endpoint = discover_opencode_endpoint()
+        assert endpoint is not None
+        assert endpoint.base_url == "http://127.0.0.1:7777"
+        assert endpoint.password == "pw"
+
+    def test_registration_file_is_parsed(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        monkeypatch.delenv("OPENCODE_BASE_URL", raising=False)
+        state_dir = tmp_path / "opencode"
+        state_dir.mkdir(parents=True)
+        (state_dir / "service.json").write_text(
+            json.dumps(
+                {
+                    "url": "http://127.0.0.1:28894",
+                    "password": "s3cret",
+                    "version": "2.4.4",
+                    "pid": 123,
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+        endpoint = discover_opencode_endpoint()
+        assert endpoint is not None
+        assert endpoint.base_url == "http://127.0.0.1:28894"
+        assert endpoint.version == "2.4.4"
+        # The password is usable for auth but never part of the repr surface
+        # the catalog/logs print.
+        header = endpoint.headers()["Authorization"]
+        scheme, token = header.split(" ", 1)
+        assert scheme == "Basic"
+        assert base64.b64decode(token).decode() == "opencode:s3cret"
+
+    def test_malformed_registration_is_ignored(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        monkeypatch.delenv("OPENCODE_BASE_URL", raising=False)
+        state_dir = tmp_path / "opencode"
+        state_dir.mkdir(parents=True)
+        (state_dir / "service.json").write_text("{not json", encoding="utf-8")
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+        monkeypatch.setattr(
+            opencode_client,
+            "_registration_candidates",
+            lambda: [state_dir / "service.json"],
+        )
+        assert discover_opencode_endpoint() is None
+
+    async def test_snapshot_parses_models_and_vision(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[httpx.Request] = []
+        monkeypatch.setattr(
+            opencode_client,
+            "make_client",
+            _mock_client_factory(calls, {"GET /api/model": (200, MODEL_PAYLOAD)}),
+        )
+        snapshot = await opencode_client.get_opencode_snapshot(
+            force=True, endpoint=FAKE_ENDPOINT
+        )
+        assert snapshot.available is True
+        by_id = {model.id: model for model in snapshot.models}
+        assert by_id["muse-ember-1.1-free"].vision is True
+        assert by_id["big-pickle"].vision is False
+        assert by_id["someone-elses-model"].provider_id == "anthropic"
+        # The dynamic guardrails: free + vision + tools + chat + enabled,
+        # scoped to the service's own provider. A priced model the service
+        # lists under the same provider is never offerable.
+        offerable = {
+            model.id
+            for model in snapshot.models
+            if is_offerable_free_vision_model(model)
+        }
+        assert offerable == {"muse-ember-1.1-free", "brand-new-vision-free"}
+        assert by_id["priced-vision"].free is False
+
+
+class TestCatalog:
+    def _catalog(self, **overrides: Any) -> Any:
+        credentials = ProviderCredentials(
+            opencode_available=True,
+            opencode_version="2.4.4",
+            opencode_models=(
+                LiveOpencodeModel(id="muse-ember-1.1-free", name="Muse Ember 1.1 Free"),
+                LiveOpencodeModel(
+                    id="brand-new-vision-free", name="Brand New Vision Free"
+                ),
+            ),
+            **overrides,
+        )
+        return build_catalog(credentials)
+
+    def test_live_models_are_offered_dynamically_without_curation(self) -> None:
+        # The point of the design: a model id shot2code has never seen is
+        # offerable the moment the service lists it, with the service's own
+        # display name. No enum entry, no table to maintain.
+        catalog = self._catalog()
+        provider = next(p for p in catalog.providers if p.id == "opencode")
+        assert provider.available is True
+        assert provider.credential_source == "local"
+        assert provider.source_kind == "discovered"
+        assert [m.id for m in provider.models] == [
+            "opencode/brand-new-vision-free",
+            "opencode/muse-ember-1.1-free",
+        ]
+        by_id = {m.id: m for m in provider.models}
+        new_model = by_id["opencode/brand-new-vision-free"]
+        assert new_model.label == "Brand New Vision Free"
+        assert new_model.provider == "opencode"
+        assert new_model.runtime == "opencode"
+        assert new_model.wire_model == "brand-new-vision-free"
+        assert new_model.supports_video is False
+        # The neutral template is internal only.
+        assert new_model.model is not None
+
+    def test_unavailable_service_offers_nothing(self) -> None:
+        catalog = build_catalog(ProviderCredentials())
+        provider = next(p for p in catalog.providers if p.id == "opencode")
+        assert provider.available is False
+        assert provider.models == ()
+        assert provider.credential_source is None
+        assert "OPENCODE_BASE_URL" in provider.detail
+
+    def test_free_tier_wording_is_hedged_and_attributed(self) -> None:
+        # Mirrors the web-search allowance tests: the number may age, the
+        # hedging may not disappear.
+        assert "limited time" in OPENCODE_FREE_MODELS_NOTE
+        assert "https://opencode.ai/docs/zen/" in OPENCODE_FREE_MODELS_NOTE
+        lowered = OPENCODE_FREE_MODELS_NOTE.lower()
+        assert "permanently free" not in lowered
+        assert "unlimited" not in lowered
+        catalog = self._catalog()
+        provider = next(p for p in catalog.providers if p.id == "opencode")
+        assert OPENCODE_FREE_MODELS_NOTE in provider.detail
+
+    def test_selection_is_dropped_with_reason_when_service_is_gone(self) -> None:
+        specs, unknown = parse_model_selections(
+            ["opencode/muse-ember-1.1-free"]
+        )
+        assert unknown == ()
+        result = filter_run_specs(
+            specs, build_catalog(ProviderCredentials())
+        )
+        assert result.specs == ()
+        assert result.dropped[0].reason == (
+            "no local OpenCode service configured"
+        )
+
+    def test_retired_model_is_dropped_when_service_no_longer_lists_it(
+        self,
+    ) -> None:
+        specs, _unknown = parse_model_selections(
+            ["opencode/retired-model-free"]
+        )
+        result = filter_run_specs(specs, self._catalog())
+        assert result.specs == ()
+        assert "not offering this model right now" in result.dropped[0].reason
+
+
+class TestModelIdentity:
+    def test_selection_id_round_trips_a_discovered_model_id(self) -> None:
+        assert parse_opencode_selection_id("opencode/brand-new-vision-free") == (
+            "brand-new-vision-free"
+        )
+        assert parse_opencode_selection_id("opencode/") is None
+        assert parse_opencode_selection_id("gpt-5.5 (high thinking)") is None
+        specs, unknown = parse_model_selections(
+            ["opencode/brand-new-vision-free"]
+        )
+        assert unknown == ()
+        assert specs[0].is_opencode is True
+        assert specs[0].runtime == "opencode"
+        assert specs[0].wire_model == "brand-new-vision-free"
+        assert specs[0].selection_id == "opencode/brand-new-vision-free"
+
+    def test_factory_builds_a_session_without_any_key(self) -> None:
+        session = create_provider_session(
+            model=Llm.GPT_5_5_NONE,
+            prompt_messages=[{"role": "user", "content": "hi"}],
+            should_generate_images=False,
+            openai_api_key=None,
+            openai_base_url=None,
+            anthropic_api_key=None,
+            gemini_api_key=None,
+            replicate_api_key=None,
+            opencode_model_id="brand-new-vision-free",
+        )
+        assert isinstance(session, OpencodeProviderSession)
+
+
+class TestPromptFlattening:
+    def test_system_text_and_image_data_url(self) -> None:
+        prompt, files = build_opencode_prompt(
+            [
+                {"role": "system", "content": "SYS"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "look"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/png;base64,AAA"},
+                        },
+                    ],
+                },
+            ]
+        )
+        assert prompt.startswith("SYS")
+        assert "look" in prompt
+        # The runtime note must override tool instructions in the prompt.
+        assert "no file, shell or search tools" in prompt
+        assert files == [{"uri": "data:image/png;base64,AAA"}]
+
+    def test_remote_image_degrades_to_a_reference(self) -> None:
+        prompt, files = build_opencode_prompt(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "https://example.com/a.png"},
+                        }
+                    ],
+                }
+            ]
+        )
+        assert files == []
+        assert "[image 1: https://example.com/a.png]" in prompt
+
+    def test_attachments_are_capped(self) -> None:
+        messages: list[Any] = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/png;base64,{i}"},
+                    }
+                    for i in range(9)
+                ],
+            }
+        ]
+        _, files = build_opencode_prompt(messages)  # type: ignore[arg-type]
+        assert len(files) == 5
+        assert files[0]["uri"].endswith(",0")
+        assert files[-1]["uri"].endswith(",8")
+
+    def test_video_is_flattened_to_frames(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            opencode_provider_module,
+            "extract_evenly_spaced_frames",
+            lambda _data: [b"frame-one"],
+        )
+        prompt, files = build_opencode_prompt(
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:video/mp4;base64,AAAA"},
+                        }
+                    ],
+                }
+            ]
+        )
+        assert "frames sampled" in prompt
+        assert files == [
+            {
+                "uri": "data:image/png;base64,"
+                + base64.b64encode(b"frame-one").decode()
+            }
+        ]
+
+
+def _session_payloads(messages_body: Any) -> dict[str, Any]:
+    return {
+        "POST /api/session": (
+            200,
+            {"data": {"id": "ses_test123", "cost": 0}},
+        ),
+        "POST /api/session/ses_test123/prompt": (200, {"data": {"id": "msg_1"}}),
+        "POST /api/experimental/session/ses_test123/wait": (204, None),
+        "GET /api/session/ses_test123/message": (200, messages_body),
+        "GET /api/session/ses_test123": (200, {"data": {"cost": 0}}),
+        "DELETE /api/session/ses_test123": (204, None),
+    }
+
+
+async def _no_events(*_args: Any, **_kwargs: Any) -> Any:
+    if False:
+        yield {}  # pragma: no cover - makes this an async generator
+
+
+class TestProviderTurn:
+    async def test_successful_turn_streams_and_returns_text(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        calls: list[httpx.Request] = []
+        html = "<!DOCTYPE html><html><body>hi</body></html>"
+        monkeypatch.setattr(
+            opencode_provider_module,
+            "make_client",
+            _mock_client_factory(
+                calls,
+                _session_payloads(
+                    {
+                        "data": [
+                            {"type": "user", "text": "build it"},
+                            {
+                                "type": "assistant",
+                                "finish": "stop",
+                                "content": [
+                                    {"type": "reasoning", "text": "thinking"},
+                                    {"type": "text", "text": html},
+                                ],
+                            },
+                        ]
+                    }
+                ),
+            ),
+        )
+        monkeypatch.setattr(
+            opencode_provider_module, "stream_events", _no_events
+        )
+
+        session = OpencodeProviderSession(
+            model_id="muse-ember-1.1-free",
+            prompt_messages=[
+                {"role": "system", "content": "SYS"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "build it"},
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": "data:image/png;base64,AAA"},
+                        },
+                    ],
+                },
+            ],
+            endpoint=FAKE_ENDPOINT,
+            location_dir=str(tmp_path),
+        )
+        events: list[Any] = []
+
+        async def on_event(event: Any) -> None:
+            events.append(event)
+
+        turn = await session.stream_turn(on_event)
+        assert turn.tool_calls == []
+        assert turn.assistant_text == html
+        assert session.total_cost_usd() == 0.0
+        assert [e.text for e in events if e.type == "assistant_delta"] == [html]
+
+        by_key = {f"{r.method} {r.url.path}": r for r in calls}
+        create_body = json.loads(by_key["POST /api/session"].content)
+        assert create_body["model"] == {
+            "providerID": "opencode",
+            "id": "muse-ember-1.1-free",
+        }
+        # Tools are denied outright: the session may only talk.
+        assert create_body["permissions"] == [
+            {"action": "*", "resource": "*", "effect": "deny"}
+        ]
+        prompt_body = json.loads(
+            by_key["POST /api/session/ses_test123/prompt"].content
+        )
+        assert "SYS" in prompt_body["text"]
+        assert prompt_body["files"] == [{"uri": "data:image/png;base64,AAA"}]
+        await session.close()
+
+    async def test_free_limit_failure_is_classified_with_hedged_wording(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        calls: list[httpx.Request] = []
+        monkeypatch.setattr(
+            opencode_provider_module,
+            "make_client",
+            _mock_client_factory(
+                calls,
+                _session_payloads(
+                    {
+                        "data": [
+                            {
+                                "type": "idle",
+                                "outcome": "failed",
+                                "error": {
+                                    "type": "provider.free-limit",
+                                    "message": "Free usage limit reached.",
+                                    "status": 429,
+                                },
+                            }
+                        ]
+                    }
+                ),
+            ),
+        )
+        monkeypatch.setattr(
+            opencode_provider_module, "stream_events", _no_events
+        )
+        session = OpencodeProviderSession(
+            model_id="muse-ember-1.1-free",
+            prompt_messages=[{"role": "user", "content": "hi"}],
+            endpoint=FAKE_ENDPOINT,
+            location_dir=str(tmp_path),
+        )
+
+        async def on_event(_event: Any) -> None:
+            return None
+
+        with pytest.raises(OpencodeGenerationError) as raised:
+            await session.stream_turn(on_event)
+        message = str(raised.value)
+        assert "rate limiting or out of quota" in message
+        assert "limited time" in message
+        assert "opencode.ai/docs/zen" in message
+        await session.close()
+
+    async def test_missing_service_fails_before_any_http(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            opencode_provider_module,
+            "discover_opencode_endpoint",
+            lambda: None,
+        )
+        session = OpencodeProviderSession(
+            model_id="muse-ember-1.1-free",
+            prompt_messages=[{"role": "user", "content": "hi"}],
+        )
+
+        async def on_event(_event: Any) -> None:
+            return None
+
+        with pytest.raises(OpencodeUnavailableError) as raised:
+            await session.stream_turn(on_event)
+        assert "OPENCODE_BASE_URL" in str(raised.value)
+
+
+class TestMessageParsing:
+    def test_text_parts_join_and_tool_parts_are_ignored(self) -> None:
+        text, failure = _assistant_text_and_error(
+            {
+                "data": [
+                    {
+                        "type": "assistant",
+                        "content": [
+                            {"type": "text", "text": "<html>"},
+                            {"type": "tool", "name": "write"},
+                            {"type": "text", "text": "</html>"},
+                        ],
+                    }
+                ]
+            }
+        )
+        assert text == "<html></html>"
+        assert failure is None
+
+    def test_unknown_shape_is_empty_not_an_error(self) -> None:
+        text, failure = _assistant_text_and_error({"unexpected": True})
+        assert text == ""
+        assert failure is None

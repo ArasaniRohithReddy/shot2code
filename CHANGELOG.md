@@ -11,6 +11,17 @@ in this file; see the git history for those changes.
 
 ## [Unreleased]
 
+### Added
+
+- **OpenCode local-service provider.** A locally running OpenCode service
+  (discovered from its registration file, or `OPENCODE_BASE_URL`) appears as
+  its own model group, offering the curated vision-capable models it
+  currently lists — including OpenCode's free-tier pool, which OpenCode
+  offers for a limited time with daily limits on some models. GitHub Copilot
+  and every other provider are unchanged. OpenCode runs are tool-less for
+  now: the session answers with the complete page as text and shot2code
+  finalizes it; a plugin tool bridge is the follow-up.
+
 ## [0.6.1] - 2026-10-05
 
 Released as [shot2code v0.6.1](https://github.com/ArasaniRohithReddy/shot2code/releases/tag/v0.6.1).

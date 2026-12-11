@@ -25,20 +25,35 @@ export type ByokProvider = "openai" | "azure" | "anthropic";
 export type ByokWireApi = "responses" | "completions";
 
 /** How one variant is executed. Carried per selection, never per provider. */
-export type ModelRuntime = "native" | "copilot-byok";
+export type ModelRuntime = "native" | "copilot-byok" | "opencode";
 
 /** The shot2code provider whose models a BYOK provider type can serve. */
 export type ByokBaseProvider = "openai" | "anthropic";
 
 export const BYOK_PROVIDERS: ByokProvider[] = ["openai", "azure", "anthropic"];
 export const BYOK_WIRE_APIS: ByokWireApi[] = ["responses", "completions"];
-export const MODEL_RUNTIMES: ModelRuntime[] = ["native", "copilot-byok"];
+export const MODEL_RUNTIMES: ModelRuntime[] = [
+  "native",
+  "copilot-byok",
+  "opencode",
+];
 
 /** Mirrors `BYOK_SELECTION_PREFIX` in backend/integrations/config.py. */
 export const BYOK_SELECTION_PREFIX = "sdk-byok/";
 
 /** Mirrors `CUSTOM_ID_SEGMENT`: marks an endpoint's own model. */
 export const CUSTOM_ID_SEGMENT = "custom";
+
+/** Mirrors `OPENCODE_SELECTION_PREFIX` in backend/integrations/config.py. */
+export const OPENCODE_SELECTION_PREFIX = "opencode/";
+
+/**
+ * Mirrors the backend's neutral OpenCode template (`NEUTRAL_BASE_MODELS`
+ * "openai" entry): a discovered service model has no catalog base model, so
+ * the entry carries this non-reasoning template as its base and the backend
+ * treats the identity/wire model as authoritative.
+ */
+export const OPENCODE_NEUTRAL_BASE_MODEL_ID = "gpt-5.5 (no thinking)";
 
 /** All mirrored from backend/integrations/config.py. */
 export const MAX_MODEL_SELECTIONS = 16;
@@ -333,12 +348,36 @@ export function isCustomByokSelectionId(value: string): boolean {
 
 /** The endpoint model a custom identity addresses, or null. */
 export function wireModelOfSelectionId(value: string): string | null {
-  return parseByokSelectionId(value)?.wireModel ?? null;
+  return (
+    parseByokSelectionId(value)?.wireModel ??
+    parseOpencodeSelectionId(value) ??
+    null
+  );
+}
+
+/** True for ids that address the local OpenCode service. */
+export function isOpencodeSelectionId(value: string): boolean {
+  return value.startsWith(OPENCODE_SELECTION_PREFIX);
+}
+
+/**
+ * The service model id an OpenCode identity addresses, or null.
+ *
+ * Mirrors `parse_opencode_selection_id` in the backend: the segment after
+ * the prefix is the local service's own model id, validated like a wire
+ * model. Dynamic on purpose - the service list is the catalog.
+ */
+export function parseOpencodeSelectionId(value: string): string | null {
+  if (!isOpencodeSelectionId(value)) return null;
+  const modelId = value.slice(OPENCODE_SELECTION_PREFIX.length).trim();
+  return isValidWireModel(modelId) ? modelId : null;
 }
 
 /** The runtime a selected id addresses. */
 export function runtimeOfSelectionId(value: string): ModelRuntime {
-  return isByokSelectionId(value) ? "copilot-byok" : "native";
+  if (isByokSelectionId(value)) return "copilot-byok";
+  if (isOpencodeSelectionId(value)) return "opencode";
+  return "native";
 }
 
 /**
@@ -352,6 +391,7 @@ export function runtimeOfSelectionId(value: string): ModelRuntime {
 export function baseModelOfSelectionId(value: string): string | null {
   const parsed = parseByokSelectionId(value);
   if (parsed) return parsed.baseModelId ?? parsed.wireModel;
+  if (isOpencodeSelectionId(value)) return OPENCODE_NEUTRAL_BASE_MODEL_ID;
   return isByokSelectionId(value) ? null : value;
 }
 

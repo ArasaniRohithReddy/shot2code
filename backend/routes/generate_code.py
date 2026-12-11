@@ -183,6 +183,8 @@ def _empty_metadata() -> Dict[str, Any]:
 
 def _error_provider(spec: "ModelRunSpec") -> str:
     """Which provider a failing variant should be blamed on."""
+    if spec.is_opencode:
+        return "opencode"
     if spec.is_byok:
         return "copilot-byok"
     return provider_for_model(spec.model)
@@ -838,7 +840,13 @@ class ModelSelectionStage:
     def _describe(self, selection: "ModelSelection") -> "ModelSelection":
         print("Variant models:")
         for index, spec in enumerate(selection.specs):
-            suffix = " (Copilot SDK BYOK)" if spec.is_byok else ""
+            suffix = (
+                " (OpenCode local service)"
+                if spec.is_opencode
+                else " (Copilot SDK BYOK)"
+                if spec.is_byok
+                else ""
+            )
             print(f"Variant {index + 1}: {spec.selection_id}{suffix}")
         for notice in selection.notices:
             print(f"Model selection notice: {notice}")
@@ -1181,6 +1189,9 @@ class AgenticGenerationStage:
                 prompt_messages,
                 byok_connection=self._byok_connection_for(spec),
                 byok_wire_model=spec.wire_model,
+                # Discovered local-service identity: the wire model is the
+                # service's live model id. Native/BYOK specs pass None.
+                opencode_model_id=spec.wire_model if spec.is_opencode else None,
             )
             if completion:
                 await self.send_message("setCode", completion, index, None, None)

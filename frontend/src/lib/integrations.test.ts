@@ -220,6 +220,18 @@ describe("model selections carry a runtime per pick", () => {
     ]);
   });
 
+  test("an opencode pick names the discovered model it addresses", () => {
+    expect(buildModelSelections(["opencode/brand-new-vision-free"])).toEqual([
+      {
+        id: "opencode/brand-new-vision-free",
+        baseModel: "gpt-5.5 (no thinking)",
+        runtime: "opencode",
+        wireModel: "brand-new-vision-free",
+        provider: "opencode",
+      },
+    ]);
+  });
+
   test("the same base model appears twice when the runtimes differ", () => {
     const entries = buildModelSelections([OPENAI_BASE, BYOK_ID]);
 

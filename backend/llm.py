@@ -5,11 +5,14 @@ from typing import Literal, TypedDict, cast, get_args
 # (rather than a bare str) means a typo in a provider name is a type error
 # instead of a model that silently never matches.
 #
-# "sdk-byok" is a runtime rather than a vendor: models under it are the user's
-# own Copilot SDK BYOK profiles, each addressed by its own selection id. No
-# member of :class:`Llm` belongs to it, and enabling it never changes how the
+# "sdk-byok" and "opencode" are runtimes rather than vendors: models under
+# them are the user's own BYOK profiles / the local OpenCode service's live
+# model list, each addressed by its own selection id. No member of
+# :class:`Llm` belongs to either, and enabling either never changes how the
 # direct openai/anthropic/gemini providers behave.
-ModelProvider = Literal["openai", "anthropic", "gemini", "copilot", "sdk-byok"]
+ModelProvider = Literal[
+    "openai", "anthropic", "gemini", "copilot", "sdk-byok", "opencode"
+]
 CopilotSdkReasoningEffort = Literal["low", "medium", "high", "xhigh", "max"]
 
 MODEL_PROVIDERS: tuple[ModelProvider, ...] = get_args(ModelProvider)
@@ -94,6 +97,12 @@ class Llm(Enum):
     COPILOT_GROK_4_6 = "copilot/grok-4.6"
     COPILOT_GROK_4_5 = "copilot/grok-4.5"
     COPILOT_MAI_CODE_1_1_FLASH = "copilot/mai-code-1.1-flash"
+    # OpenCode has no members here by design. Its models are discovered from
+    # the local service at runtime and addressed by selection ids
+    # (``opencode/<model id>``) - see ``model_catalog`` and
+    # ``integrations/config.py`` - because the free-tier pool churns too
+    # fast to curate. Like ``sdk-byok``, it is a catalog provider with no
+    # ``Llm`` of its own.
 
 
 class Completion(TypedDict):
@@ -243,6 +252,7 @@ def get_copilot_api_name(model: Llm) -> str:
 
 def get_copilot_reasoning_effort(model: Llm) -> str | None:
     return COPILOT_MODEL_CONFIG.get(model, {}).get("reasoning_effort")
+
 
 OPENAI_MODEL_CONFIG: dict[Llm, dict[str, str]] = {
     Llm.GPT_5_4_MINI_LOW: {"api_name": "gpt-5.4-mini", "reasoning_effort": "low"},

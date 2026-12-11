@@ -36,7 +36,13 @@ ErrorCategory = Literal[
 ]
 
 ProviderName = Literal[
-    "openai", "anthropic", "gemini", "replicate", "copilot", "copilot-byok"
+    "openai",
+    "anthropic",
+    "gemini",
+    "replicate",
+    "copilot",
+    "copilot-byok",
+    "opencode",
 ]
 
 PROVIDER_LABELS: dict[str, str] = {
@@ -46,6 +52,7 @@ PROVIDER_LABELS: dict[str, str] = {
     "replicate": "Replicate",
     "copilot": "GitHub Copilot",
     "copilot-byok": "Copilot SDK BYOK",
+    "opencode": "OpenCode",
 }
 
 # Anything shaped like a credential. Provider errors quote the failing request
@@ -192,6 +199,7 @@ _QUOTA_HINTS = (
     "quota exceeded",
     "resource_exhausted",
     "resource exhausted",
+    "free usage limit",
     "overloaded",
     "capacity",
     "try again later",

@@ -152,8 +152,8 @@ export default function ModelCatalogPicker({
       <div className="space-y-2">
         <p className="px-2 py-3 text-xs text-gray-500 dark:text-zinc-400">
           No model provider is configured yet. Add an API key, sign in with
-          GitHub to use your Copilot subscription, or add a Copilot SDK BYOK
-          profile.
+          GitHub to use your Copilot subscription, run a local OpenCode
+          service for its models, or add a Copilot SDK BYOK profile.
         </p>
         <IntegrationDiagnostics
           diagnostics={integrationDiagnostics}

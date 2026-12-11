@@ -14,6 +14,7 @@ from agent.providers.github_copilot import (
     CopilotProviderSession,
     serialize_copilot_tools,
 )
+from agent.providers.opencode import OpencodeProviderSession
 from agent.providers.openai import OpenAIProviderSession, serialize_openai_tools
 from agent.tools import CanonicalToolDefinition, canonical_tool_definitions
 from config import COPILOT_GITHUB_TOKEN, REPLICATE_API_KEY
@@ -97,6 +98,7 @@ def create_provider_session(
     copilot_web_search_enabled: bool = False,
     canonical_tools_override: Optional[list[CanonicalToolDefinition]] = None,
     copilot_skills_enabled: bool = True,
+    opencode_model_id: Optional[str] = None,
     web_search: Optional[WebSearchSettings] = None,
     image_settings: Optional[ImageGenerationSettings] = None,
     free_image_search: Optional[FreeImageSearchSettings] = None,
@@ -173,6 +175,23 @@ def create_provider_session(
             wire_model=byok_wire_model,
             copilot_web_search_enabled=use_copilot_builtin_search,
             skill_directories=skill_directories,
+        )
+
+    # OpenCode selections are discovered identities, not enum models: the
+    # caller passes the service's live model id explicitly (like a BYOK wire
+    # model) and ``model`` is only its neutral compatibility template, so this
+    # must run before provider dispatch on that template.
+    if opencode_model_id is not None:
+        # No key check and no tool serialization: the session runs against the
+        # user's local OpenCode service with every OpenCode tool denied (see
+        # providers/opencode.py), so canonical tools cannot be offered to it.
+        # Discovery is deferred to the first turn, like the Copilot client
+        # start, so a missing service fails with its own actionable message
+        # instead of blocking session creation here.
+        return OpencodeProviderSession(
+            model_id=opencode_model_id,
+            prompt_messages=prompt_messages,
+            recorder=recorder,
         )
 
     provider = provider_for_model(model)
