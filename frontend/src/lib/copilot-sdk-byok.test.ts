@@ -15,7 +15,6 @@ import {
   parseByokSelectionId,
   parseOpencodeSelectionId,
   runtimeOfSelectionId,
-  wireModelOfSelectionId,
   toByokWirePayload,
   validateByokSettings,
   withOllamaLocalPreset,
