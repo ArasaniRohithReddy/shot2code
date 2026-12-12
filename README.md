@@ -456,6 +456,7 @@ You need **one** provider. GitHub Copilot is easiest because it needs no API key
 | Provider | Setup | Notes |
 |---|---|---|
 | **GitHub Copilot** ⭐ | **Sign in with GitHub** in Settings, or `gh auth login` / `copilot` — needs an active Copilot subscription | Claude, GPT, Gemini and Grok through one sign-in |
+| **OpenCode (local)** | Install [OpenCode](https://opencode.ai) and run it once so its background service registers on this machine (or set `OPENCODE_BASE_URL`) | The vision-capable models your local OpenCode service currently lists, including its free-tier pool — offered by OpenCode for a limited time, with daily request limits on some models; see the [OpenCode model/pricing docs](https://opencode.ai/docs/zen/). No shot2code API key needed |
 | **Copilot SDK BYOK** | One OpenAI-compatible, Azure OpenAI or Anthropic endpoint and its own credential | No Copilot subscription required; appears as a separate model group and never re-routes a native provider |
 | **Ollama (local)** | Install Ollama and a compatible model, then choose **Configure local Ollama** in the BYOK card | No paid API is required for local inference; you supply hardware and a model with image input plus tool calling |
 | Gemini | API key | Also powers asset extraction and **video input** |
@@ -656,6 +657,42 @@ or `gh auth login` fallback and the optional token field.
 **Disconnect GitHub from shot2code** removes only shot2code's encrypted OAuth
 credential and stops reuse of the local CLI session for this browser. It never
 signs the user out of GitHub CLI or Copilot CLI globally.
+
+### OpenCode (local service)
+
+If you already run [OpenCode](https://opencode.ai), shot2code can generate
+through its local background service as an additive provider — GitHub Copilot,
+the API-key providers and Copilot SDK BYOK are untouched. OpenCode V2's SDKs
+are TypeScript (`@opencode/sdk` embeds a host in-process; `@opencode/client`
+is a generated HTTP client), and the Python backend uses that same HTTP API
+against the service on this machine: shot2code discovers the registered
+service the way the JS client's `Service` API does (or honours
+`OPENCODE_BASE_URL` / `OPENCODE_PASSWORD`), and offers the vision-capable
+models it discovers live under the service's `opencode` provider — no
+maintained model list: a model OpenCode retires or starts charging for
+drops out of the picker on its own. That includes OpenCode's free-tier
+pool, which OpenCode lists as
+free **for a limited time** — some models carry daily request limits and
+regional restrictions, and the terms can change; check
+[opencode.ai/docs/zen](https://opencode.ai/docs/zen/) rather than treating it
+as permanently free. Note that during their free periods some OpenCode
+models collect data to improve the model — see OpenCode's own privacy notes
+before sending sensitive screenshots.
+
+Runs through OpenCode use the same canonical shot2code tools as every other
+provider — `create_file`/`edit_file`, web search and bounded page reading,
+free-image search, icon search, screenshot preview, and image
+generation/editing when configured — bridged into the session through a
+generated OpenCode plugin, with the same per-tool settings gating (e.g. web
+search still needs its provider configured; free-image search is keyless).
+OpenCode's own built-in shell/file/web tools stay denied by default, as
+Copilot's do; two explicit Settings switches ("Allow agent built-in shell &
+file tools" and "Allow built-in web page fetching (unbounded)", under
+Copilot web research) lift those denies per run for both runtimes, with the
+risks spelled out next to the switches. If the plugin ever fails to load,
+the session falls back to replying with the complete page as text. Video
+input is not offered for OpenCode models yet, and MCP tools are not bridged
+into OpenCode sessions.
 
 ### GitHub Copilot SDK BYOK
 

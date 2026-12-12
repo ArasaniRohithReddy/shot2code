@@ -31,12 +31,12 @@ class TestModelIdentity:
             assert provider_for_model(model) in MODEL_PROVIDERS
 
     def test_provider_sets_partition_the_enum(self) -> None:
+        # OpenCode (and sdk-byok) are discovered runtimes with no enum
+        # members by design; the four curated providers partition the enum.
+        groups = (OPENAI_MODELS, ANTHROPIC_MODELS, GEMINI_MODELS, COPILOT_MODELS)
         union = OPENAI_MODELS | ANTHROPIC_MODELS | GEMINI_MODELS | COPILOT_MODELS
         assert union == set(Llm)
-        assert len(union) == sum(
-            len(group)
-            for group in (OPENAI_MODELS, ANTHROPIC_MODELS, GEMINI_MODELS, COPILOT_MODELS)
-        )
+        assert len(union) == sum(len(group) for group in groups)
 
     def test_wire_values_round_trip(self) -> None:
         for model in Llm:

@@ -38,16 +38,24 @@ McpTransport = Literal["stdio", "http", "sse"]
 
 # How one variant is executed. A selection carries this, not a provider: the
 # same base model can appear twice in one run, once per runtime.
-ModelRuntime = Literal["native", "copilot-byok"]
+ModelRuntime = Literal["native", "copilot-byok", "opencode"]
 
 BYOK_PROVIDERS: tuple[ByokProvider, ...] = ("openai", "azure", "anthropic")
 WIRE_APIS: tuple[WireApi, ...] = ("responses", "completions")
 MCP_TRANSPORTS: tuple[McpTransport, ...] = ("stdio", "http", "sse")
-MODEL_RUNTIMES: tuple[ModelRuntime, ...] = ("native", "copilot-byok")
+MODEL_RUNTIMES: tuple[ModelRuntime, ...] = ("native", "copilot-byok", "opencode")
 
 # Every BYOK run identity starts with this. No ``Llm`` value does, which is
 # what guarantees it can never collide with a direct model id.
 BYOK_SELECTION_PREFIX = "sdk-byok/"
+
+# Every OpenCode run identity starts with this, followed by the model id the
+# local OpenCode service itself lists. Like BYOK, the id is *discovered* at
+# runtime (the service's free-tier pool churns too fast to curate), and no
+# ``Llm`` value starts with it. The service is the catalog: a model OpenCode
+# retires simply stops being offered, and a new one appears without a
+# shot2code release.
+OPENCODE_SELECTION_PREFIX = "opencode/"
 
 # Which shot2code models a BYOK provider type may be based on. Azure serves
 # OpenAI deployments, so both map onto the OpenAI catalog. There is no Gemini
@@ -196,6 +204,44 @@ def parse_byok_selection_id(value: object) -> ByokSelection | None:
 def is_byok_selection_id(value: object) -> bool:
     """True for ids that address the BYOK runtime rather than a direct model."""
     return isinstance(value, str) and value.startswith(BYOK_SELECTION_PREFIX)
+
+
+def opencode_selection_id(model_id: str) -> str:
+    """The run identity for one model the local OpenCode service lists."""
+    return f"{OPENCODE_SELECTION_PREFIX}{model_id}"
+
+
+def parse_opencode_selection_id(value: object) -> str | None:
+    """The service model id an OpenCode run identity addresses, or ``None``.
+
+    The segment after the prefix is the service's own model id, validated
+    with the same rules as an endpoint wire model. It stays dynamic on
+    purpose: shot2code never curates which free-pool models exist, the
+    running service is the list, and the catalog filter decides what may
+    actually be picked.
+    """
+    if not isinstance(value, str) or not value.startswith(OPENCODE_SELECTION_PREFIX):
+        return None
+    model_id = value[len(OPENCODE_SELECTION_PREFIX) :]
+    if not is_valid_wire_model(model_id):
+        return None
+    return model_id.strip()
+
+
+def is_opencode_selection_id(value: object) -> bool:
+    """True for ids that address the local OpenCode service rather than a model."""
+    return isinstance(value, str) and value.startswith(OPENCODE_SELECTION_PREFIX)
+
+
+def opencode_neutral_base_model() -> Llm:
+    """Compatibility template for a discovered OpenCode model.
+
+    Same reasoning as the BYOK custom template: a discovered model has no
+    shot2code behavior of its own, so it runs under a non-reasoning template
+    that implies no thinking level. The template is internal only - the
+    selection id and wire model are what the user picked and what runs.
+    """
+    return NEUTRAL_BASE_MODELS["openai"]
 
 
 def is_valid_wire_model(value: object) -> bool:

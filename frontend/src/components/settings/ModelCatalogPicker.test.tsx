@@ -21,7 +21,12 @@ function model(
     status: "available",
     recommended: false,
     supports_video: provider === "gemini" || provider === "copilot",
-    runtime: provider === "sdk-byok" ? "copilot-byok" : "native",
+    runtime:
+      provider === "sdk-byok"
+        ? "copilot-byok"
+        : provider === "opencode"
+          ? "opencode"
+          : "native",
     base_model_id: null,
     ...overrides,
   };
@@ -94,6 +99,36 @@ test("groups models under an accessible heading per provider", () => {
   expect(html).toContain("GitHub Copilot");
   expect(html).toContain('aria-labelledby="test-openai-label"');
   expect(html).toContain("OpenAI");
+});
+
+test("shows the discovered local OpenCode group with its models", () => {
+  const opencodeCatalog: ModelCatalog = {
+    ...catalog,
+    providers: [
+      ...catalog.providers,
+      provider(
+        "opencode",
+        [
+          model("opencode/brand-new-vision-free", "opencode", {
+            label: "Brand New Vision Free",
+          }),
+        ],
+        {
+          label: "OpenCode",
+          credential_label: "local OpenCode service",
+          credential_source: "local",
+          source_kind: "discovered",
+          detail: "Local OpenCode service on this machine.",
+        }
+      ),
+    ],
+  };
+  const html = render({ catalog: opencodeCatalog });
+
+  expect(html).toContain('aria-labelledby="test-opencode-label"');
+  expect(html).toContain("OpenCode");
+  expect(html).toContain("Brand New Vision Free");
+  expect(html).toContain("Local OpenCode service");
 });
 
 test("omits providers without credentials", () => {

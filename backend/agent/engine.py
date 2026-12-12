@@ -71,6 +71,8 @@ class AgentEngine:
         replicate_api_key: Optional[str],
         should_generate_images: bool,
         copilot_web_search_enabled: bool = False,
+        builtin_agent_tools_enabled: bool = False,
+        builtin_web_fetch_enabled: bool = False,
         should_extract_assets: bool = True,
         asset_base_url: str = "",
         initial_file_state: Optional[Dict[str, str]] = None,
@@ -101,6 +103,9 @@ class AgentEngine:
         self.image_settings = image_settings
         self.should_generate_images = should_generate_images
         self.copilot_web_search_enabled = copilot_web_search_enabled
+        self.builtin_agent_tools_enabled = builtin_agent_tools_enabled
+        self.builtin_web_fetch_enabled = builtin_web_fetch_enabled
+        self.asset_base_url = asset_base_url
         self.should_extract_assets = should_extract_assets
 
         self.file_state = AgentFileState()
@@ -429,6 +434,7 @@ class AgentEngine:
         prompt_messages: List[ChatCompletionMessageParam],
         byok_connection: Optional[ByokConnection] = None,
         byok_wire_model: Optional[str] = None,
+        opencode_model_id: Optional[str] = None,
     ) -> str:
         self.tool_runtime.input_images = self._extract_input_images(prompt_messages)
         seed_file_state_from_messages(self.file_state, prompt_messages)
@@ -457,6 +463,9 @@ class AgentEngine:
             recorder=self.recorder,
             integrations=self.integrations,
             copilot_web_search_enabled=self.copilot_web_search_enabled,
+            builtin_agent_tools_enabled=self.builtin_agent_tools_enabled,
+            builtin_web_fetch_enabled=self.builtin_web_fetch_enabled,
+            backend_base_url=self.asset_base_url or None,
             web_search=self.web_search_settings,
             free_image_search=self.free_image_settings,
             icon_search=self.icon_search_settings,
@@ -465,6 +474,9 @@ class AgentEngine:
             byok_connection=byok_connection,
             # The endpoint's own model name, when the selection named one.
             byok_wire_model=byok_wire_model,
+            # The local OpenCode service's model id, when the selection is a
+            # discovered OpenCode identity.
+            opencode_model_id=opencode_model_id,
         )
         try:
             result = await self._run_with_session(session)

@@ -13,6 +13,7 @@ import {
   normalizeCopilotSdkByokSettings,
   configuredWireModels,
   parseByokSelectionId,
+  parseOpencodeSelectionId,
   runtimeOfSelectionId,
   toByokWirePayload,
   validateByokSettings,
@@ -188,6 +189,19 @@ describe("run identities", () => {
     expect(runtimeOfSelectionId(byokSelectionId("azure", OPENAI_BASE))).toBe(
       "copilot-byok"
     );
+    expect(runtimeOfSelectionId("opencode/brand-new-vision-free")).toBe(
+      "opencode"
+    );
+  });
+
+  test("an opencode id carries the neutral base and its wire model", () => {
+    expect(baseModelOfSelectionId("opencode/deepseek-v4.1-flash-free")).toBe(
+      "gpt-5.5 (no thinking)"
+    );
+    expect(wireModelOfSelectionId("opencode/deepseek-v4.1-flash-free")).toBe(
+      "deepseek-v4.1-flash-free"
+    );
+    expect(parseOpencodeSelectionId("opencode/")).toBeNull();
   });
 
   test("a native id is its own base model", () => {

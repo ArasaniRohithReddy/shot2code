@@ -36,7 +36,10 @@ from integrations.config import (
     is_byok_selection_id,
     is_valid_wire_model,
     neutral_base_model,
+    opencode_neutral_base_model,
+    opencode_selection_id,
     parse_byok_selection_id,
+    parse_opencode_selection_id,
 )
 from llm import (
     ANTHROPIC_MODELS,
@@ -59,7 +62,9 @@ ModelStatus = Literal["available", "deprecated"]
 # Where a provider's credential came from. Never the credential itself.
 # "sdk-byok" means the provider is reachable through a Copilot SDK BYOK
 # connection rather than its own API key.
-CredentialSource = Literal["request", "environment", "session", "sdk-byok"]
+CredentialSource = Literal[
+    "request", "environment", "session", "sdk-byok", "local"
+]
 
 PROVIDER_LABELS: dict[ModelProvider, str] = {
     "copilot": "GitHub Copilot",
@@ -67,6 +72,7 @@ PROVIDER_LABELS: dict[ModelProvider, str] = {
     "anthropic": "Anthropic",
     "gemini": "Google Gemini",
     "sdk-byok": "Copilot SDK (BYOK)",
+    "opencode": "OpenCode",
 }
 
 # What the user has to supply to unlock each provider, in UI wording.
@@ -76,6 +82,7 @@ PROVIDER_CREDENTIAL_LABELS: dict[ModelProvider, str] = {
     "anthropic": "Anthropic API key",
     "gemini": "Gemini API key",
     "sdk-byok": "BYOK profile with its own endpoint and key",
+    "opencode": "local OpenCode service",
 }
 
 # How the catalog for each provider is produced, so the UI can explain why a
@@ -88,16 +95,28 @@ PROVIDER_SOURCE_KIND: dict[
     "anthropic": "curated",
     "gemini": "curated",
     "sdk-byok": "configured",
+    "opencode": "discovered",
 }
 
-# Order providers are presented in. Copilot first because it needs no API key;
-# the BYOK runtime last because it is an explicit, additive extra.
+# Order providers are presented in. Copilot and the local OpenCode service
+# first because neither needs an API key in shot2code; the BYOK runtime last
+# because it is an explicit, additive extra.
 PROVIDER_ORDER: tuple[ModelProvider, ...] = (
     "copilot",
+    "opencode",
     "openai",
     "anthropic",
     "gemini",
     "sdk-byok",
+)
+
+# OpenCode's own wording for its $0 pool, kept hedged on purpose: the free
+# models are free *for a limited time*, some carry daily request limits, and
+# the terms can change. Never shorten this to "free models" alone.
+OPENCODE_FREE_MODELS_NOTE = (
+    "OpenCode lists its free-tier models as free for a limited time, with "
+    "daily request limits on some models; availability can change. "
+    "See https://opencode.ai/docs/zen/"
 )
 
 # Only Gemini reads a recording natively; the Copilot provider samples it into
@@ -204,6 +223,11 @@ class CatalogModel:
     @property
     def model(self) -> Llm:
         """The model whose capabilities this entry runs with."""
+        if self.runtime == "opencode":
+            # A discovered service model has no ``Llm`` of its own; it runs
+            # under the neutral non-reasoning template like a custom BYOK
+            # endpoint model.
+            return opencode_neutral_base_model()
         if self.base_model_id is None and self.wire_model is not None:
             # A custom endpoint model runs under a neutral template.
             return neutral_base_model(
@@ -260,6 +284,21 @@ def _no_request_providers() -> frozenset[ModelProvider]:
 
 
 @dataclass(frozen=True)
+class LiveOpencodeModel:
+    """One model the running local OpenCode service lists in its free pool.
+
+    Deliberately just the service's own id and display name: the catalog
+    must not accrete a curated table for a pool that changes upstream
+    without a shot2code release. Whatever the service stops listing stops
+    being offered, and whatever it adds appears - the guardrails (vision,
+    tools, chat, $0 tiers) are applied before this reaches the catalog.
+    """
+
+    id: str
+    name: str = ""
+
+
+@dataclass(frozen=True)
 class ProviderCredentials:
     """Credentials as presented for this request. Values are never returned."""
 
@@ -269,6 +308,12 @@ class ProviderCredentials:
     copilot_available: bool = False
     copilot_login: str | None = None
     copilot_model_ids: tuple[str, ...] = ()
+    # The local OpenCode service, when one answers: its version and the live
+    # free-pool vision models it lists (already guardrail-filtered by the
+    # caller via ``opencode_client.is_offerable_free_vision_model``).
+    opencode_available: bool = False
+    opencode_version: str | None = None
+    opencode_models: tuple["LiveOpencodeModel", ...] = ()
     # Which providers took their key from the request rather than the process
     # environment, so the UI can say where a credential came from.
     request_providers: frozenset[ModelProvider] = field(
@@ -336,6 +381,41 @@ def _copilot_models(
             )
         )
     return tuple(entries), tuple(unsupported)
+
+
+def _opencode_models(
+    live_models: Sequence[LiveOpencodeModel],
+) -> tuple[CatalogModel, ...]:
+    """Build selectable entries straight from the live service list.
+
+    No curated table and no mapping step: the service's model id *is* the
+    selection's wire model, its display name (or a prettified id) is the
+    label, and the entry exists exactly as long as the service lists the
+    model. Guardrails (image input, tool calling, chat type, $0 cost tiers,
+    enabled) are applied by the caller before anything reaches this mapper,
+    so a retired model vanishes and a newly added free model appears with
+    no shot2code change.
+    """
+    entries: dict[str, CatalogModel] = {}
+    for live in live_models:
+        label = live.name.strip() or _prettify_family(live.id)
+        entries[live.id] = CatalogModel(
+            id=opencode_selection_id(live.id),
+            provider="opencode",
+            label=label,
+            family=label,
+            effort=None,
+            status="available",
+            recommended=False,
+            # Phase one runs OpenCode sessions tool-less and flattens any
+            # video to frames for image-only models; video input itself
+            # is not offered until that path is validated per model.
+            supports_video=False,
+            runtime="opencode",
+            base_model_id=None,
+            wire_model=live.id,
+        )
+    return tuple(entries[key] for key in sorted(entries))
 
 
 def _byok_models(
@@ -453,6 +533,43 @@ def build_catalog(credentials: ProviderCredentials) -> ModelCatalog:
             )
             continue
 
+        if provider_id == "opencode":
+            version_part = (
+                f" (v{credentials.opencode_version})"
+                if credentials.opencode_version
+                else ""
+            )
+            providers.append(
+                ProviderCatalog(
+                    id=provider_id,
+                    label=PROVIDER_LABELS[provider_id],
+                    available=credentials.opencode_available,
+                    credential_label=PROVIDER_CREDENTIAL_LABELS[provider_id],
+                    credential_source=(
+                        "local" if credentials.opencode_available else None
+                    ),
+                    source_kind=PROVIDER_SOURCE_KIND[provider_id],
+                    # Dynamic by construction: whatever the running service
+                    # lists in its free pool right now, nothing maintained.
+                    models=_opencode_models(credentials.opencode_models)
+                    if credentials.opencode_available
+                    else (),
+                    unsupported_model_ids=(),
+                    detail=(
+                        f"Local OpenCode service{version_part} on this "
+                        f"machine — the $0 vision models it currently lists "
+                        f"(discovered live, never a maintained list). "
+                        f"{OPENCODE_FREE_MODELS_NOTE}"
+                        if credentials.opencode_available
+                        else "No local OpenCode service found. Install "
+                        "OpenCode and run it once so its background service "
+                        "registers, or set OPENCODE_BASE_URL to a running "
+                        "`opencode serve` instance."
+                    ),
+                )
+            )
+            continue
+
         if provider_id == "sdk-byok":
             byok_models = _byok_models(credentials.byok)
             summary = credentials.byok
@@ -556,6 +673,21 @@ class ModelRunSpec:
         )
 
     @staticmethod
+    def opencode(model_id: str) -> "ModelRunSpec":
+        """A model discovered from the local OpenCode service at runtime.
+
+        ``model`` is the neutral compatibility template (never sent, never
+        shown); the selection id and ``wire_model`` carry the service's own
+        model id, which is the only name that is true.
+        """
+        return ModelRunSpec(
+            model=opencode_neutral_base_model(),
+            selection_id=opencode_selection_id(model_id),
+            runtime="opencode",
+            wire_model=model_id,
+        )
+
+    @staticmethod
     def byok_custom(provider: str, wire_model: str) -> "ModelRunSpec":
         """A model only the user's own endpoint knows, run under a neutral
         non-reasoning template unless the name maps to a known model."""
@@ -575,6 +707,10 @@ class ModelRunSpec:
     @property
     def is_byok(self) -> bool:
         return self.runtime == "copilot-byok"
+
+    @property
+    def is_opencode(self) -> bool:
+        return self.runtime == "opencode"
 
     @property
     def is_custom_model(self) -> bool:
@@ -647,6 +783,9 @@ def _spec_from_entry(entry: object) -> tuple[ModelRunSpec | None, str | None]:
         parsed = parse_byok_selection_id(entry)
         if parsed is not None:
             return ModelRunSpec.from_byok_selection(parsed), None
+        opencode_model_id = parse_opencode_selection_id(entry)
+        if opencode_model_id is not None:
+            return ModelRunSpec.opencode(opencode_model_id), None
         return None, entry if entry.strip() else None
 
     if not isinstance(entry, Mapping):
@@ -666,6 +805,14 @@ def _spec_from_entry(entry: object) -> tuple[ModelRunSpec | None, str | None]:
 
     # The identity is authoritative: it already encodes provider, runtime and,
     # for a custom endpoint model, the exact name to send.
+    opencode_model_id = (
+        parse_opencode_selection_id(identity) if identity else None
+    )
+    if opencode_model_id is not None:
+        return ModelRunSpec.opencode(opencode_model_id), None
+    if runtime == "opencode" and wire_model:
+        return ModelRunSpec.opencode(wire_model), None
+
     parsed = parse_byok_selection_id(identity) if identity else None
     if parsed is not None:
         if parsed.is_custom:
@@ -736,9 +883,30 @@ def filter_run_specs(
 
     for spec in specs:
         provider: ModelProvider = (
-            "sdk-byok" if spec.is_byok else provider_for_model(spec.model)
+            "opencode"
+            if spec.is_opencode
+            else "sdk-byok"
+            if spec.is_byok
+            else provider_for_model(spec.model)
         )
         if spec.selection_id not in available_ids:
+            if spec.is_opencode:
+                # A discovered id the service no longer lists (retired, or
+                # priced again) is reported like any stale pick.
+                dropped.append(
+                    DroppedModel(
+                        id=spec.selection_id,
+                        reason=(
+                            "local OpenCode service is not offering this "
+                            "model right now"
+                            if (
+                                "opencode" in available_providers
+                            )
+                            else "no local OpenCode service configured"
+                        ),
+                    )
+                )
+                continue
             if spec.is_byok:
                 dropped.append(
                     DroppedModel(

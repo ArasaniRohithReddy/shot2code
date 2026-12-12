@@ -14,6 +14,7 @@ from agent.providers.github_copilot import (
     CopilotProviderSession,
     serialize_copilot_tools,
 )
+from agent.providers.opencode import OpencodeProviderSession
 from agent.providers.openai import OpenAIProviderSession, serialize_openai_tools
 from agent.tools import CanonicalToolDefinition, canonical_tool_definitions
 from config import COPILOT_GITHUB_TOKEN, REPLICATE_API_KEY
@@ -97,6 +98,10 @@ def create_provider_session(
     copilot_web_search_enabled: bool = False,
     canonical_tools_override: Optional[list[CanonicalToolDefinition]] = None,
     copilot_skills_enabled: bool = True,
+    opencode_model_id: Optional[str] = None,
+    backend_base_url: Optional[str] = None,
+    builtin_agent_tools_enabled: bool = False,
+    builtin_web_fetch_enabled: bool = False,
     web_search: Optional[WebSearchSettings] = None,
     image_settings: Optional[ImageGenerationSettings] = None,
     free_image_search: Optional[FreeImageSearchSettings] = None,
@@ -172,7 +177,30 @@ def create_provider_session(
             recorder=recorder,
             wire_model=byok_wire_model,
             copilot_web_search_enabled=use_copilot_builtin_search,
+            builtin_agent_tools_enabled=builtin_agent_tools_enabled,
+            builtin_web_fetch_enabled=builtin_web_fetch_enabled,
             skill_directories=skill_directories,
+        )
+
+    # OpenCode selections are discovered identities, not enum models: the
+    # caller passes the service's live model id explicitly (like a BYOK wire
+    # model) and ``model`` is only its neutral compatibility template, so this
+    # must run before provider dispatch on that template.
+    if opencode_model_id is not None:
+        # No key check and no tool serialization: the session runs against the
+        # user's local OpenCode service with dangerous tools denied by name
+        # (see providers/opencode.py), so canonical tools cannot be offered.
+        # Discovery is deferred to the first turn, like the Copilot client
+        # start, so a missing service fails with its own actionable message
+        # instead of blocking session creation here.
+        return OpencodeProviderSession(
+            model_id=opencode_model_id,
+            prompt_messages=prompt_messages,
+            recorder=recorder,
+            tools=canonical_tools,
+            backend_base_url=backend_base_url,
+            builtin_tools_enabled=builtin_agent_tools_enabled,
+            builtin_web_fetch_enabled=builtin_web_fetch_enabled,
         )
 
     provider = provider_for_model(model)
@@ -260,8 +288,14 @@ def create_provider_session(
             # handler the runtime applies its own default policy, and a
             # network-capable built-in would then have no shot2code-owned
             # answer to "may this URL be fetched?".
-            permission_handler=build_permission_handler(settings.active_mcp_servers),
+            permission_handler=build_permission_handler(
+                settings.active_mcp_servers,
+                allow_builtin_tools=builtin_agent_tools_enabled,
+                allow_builtin_web_fetch=builtin_web_fetch_enabled,
+            ),
             allow_web_search=use_copilot_builtin_search,
+            allow_builtin_tools=builtin_agent_tools_enabled,
+            allow_builtin_web_fetch=builtin_web_fetch_enabled,
             skill_directories=skill_directories,
         )
 
@@ -277,6 +311,8 @@ def _create_byok_session(
     recorder: Optional[AgentRunRecorder],
     wire_model: Optional[str] = None,
     copilot_web_search_enabled: bool = False,
+    builtin_agent_tools_enabled: bool = False,
+    builtin_web_fetch_enabled: bool = False,
     skill_directories: Optional[list[str]] = None,
 ) -> ProviderSession:
     """Run one explicitly selected BYOK identity through the Copilot SDK.
@@ -315,7 +351,13 @@ def _create_byok_session(
         mcp_servers=mcp_servers,
         # Same reason as the subscription path: the deny-by-default handler is
         # what makes "shot2code does not fetch URLs" true rather than assumed.
-        permission_handler=build_permission_handler(settings.active_mcp_servers),
+        permission_handler=build_permission_handler(
+            settings.active_mcp_servers,
+            allow_builtin_tools=builtin_agent_tools_enabled,
+            allow_builtin_web_fetch=builtin_web_fetch_enabled,
+        ),
+        allow_builtin_tools=builtin_agent_tools_enabled,
+        allow_builtin_web_fetch=builtin_web_fetch_enabled,
         provider_config=provider_config,
         model_api_name=base_model_api_name(model),
         reasoning_effort=(

@@ -159,6 +159,116 @@ def test_the_guard_passes_the_sets_we_actually_build() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Explicit per-run opt-ins (defaults above are unchanged)
+# --------------------------------------------------------------------------- #
+
+
+def test_builtin_tools_opt_in_adds_wildcard_but_excludes_web_fetch() -> None:
+    session = _session(allow_builtin_tools=True)
+    entries = session._available_tools().to_list()
+    assert "builtin:*" in entries
+    assert session._excluded_tools() == ["builtin:web_fetch"]
+    # The guard accepts wildcard+exclusion as a set that cannot reach web_fetch.
+    assert (
+        assert_no_blocked_builtins(
+            session._available_tools(),
+            excluded_tools=session._excluded_tools(),
+        )
+        is not None
+    )
+
+
+def test_web_fetch_opt_in_alone_adds_only_web_fetch() -> None:
+    entries = _session(allow_builtin_web_fetch=True)._available_tools().to_list()
+    assert "builtin:web_fetch" in entries
+    assert "builtin:*" not in entries
+
+
+def test_both_opt_ins_add_wildcard_without_exclusion() -> None:
+    session = _session(allow_builtin_tools=True, allow_builtin_web_fetch=True)
+    assert "builtin:*" in session._available_tools().to_list()
+    assert session._excluded_tools() == []
+
+
+def test_guard_accepts_explicit_web_fetch_opt_in() -> None:
+    tool_set = copilot.ToolSet().add_builtin("web_fetch")
+    assert blocked_builtins_in(tool_set, allow_web_fetch=True) == []
+    assert assert_no_blocked_builtins(tool_set, allow_web_fetch=True) is tool_set
+
+
+def test_url_request_is_approved_only_with_web_fetch_opt_in() -> None:
+    outcome, _reason = decide_mcp_permission(
+        _UrlRequest("https://example.com/docs/page"),
+        {},
+        allow_builtin_web_fetch=True,
+    )
+    assert outcome == "approved"
+
+
+def test_bridged_canonical_tools_are_not_double_reported_as_external() -> None:
+    """With built-ins opted in, canonical tools still report once (engine-side).
+
+    Verified live: ``create_file`` appeared both as the engine's own tool
+    event and as a ``Copilot · create_file`` external event. The external
+    surfacing must skip canonical names.
+    """
+    from types import SimpleNamespace
+
+    from agent.tools import CanonicalToolDefinition
+
+    session = CopilotProviderSession(
+        client=object(),  # type: ignore[arg-type]
+        model=Llm.CLAUDE_OPUS_4_8_HIGH,
+        prompt_messages=[{"role": "user", "content": "hi"}],
+        tools=[
+            CanonicalToolDefinition(
+                name="create_file",
+                description="Create.",
+                parameters={"type": "object", "properties": {}},
+            )
+        ],
+        allow_builtin_tools=True,
+    )
+    session._on_external_tool_start(
+        SimpleNamespace(
+            mcp_server_name=None,
+            mcp_tool_name=None,
+            tool_name="create_file",
+            tool_call_id="call-1",
+            arguments={},
+        )
+    )
+    assert session._queue.empty()
+
+    session._on_external_tool_start(
+        SimpleNamespace(
+            mcp_server_name=None,
+            mcp_tool_name=None,
+            tool_name="powershell",
+            tool_call_id="call-2",
+            arguments={"command": "echo hi"},
+        )
+    )
+    tag, event = session._queue.get_nowait()
+    assert tag == "external"
+    assert event.type == "external_tool_start"
+    assert event.tool_display_name == "Copilot · powershell"
+
+
+def test_generic_request_is_approved_only_with_builtin_tools_opt_in() -> None:
+    class _ShellRequest:
+        kind = "shell"
+        managed_approval_required = False
+
+    rejected, _ = decide_mcp_permission(_ShellRequest(), {})
+    assert rejected == "rejected"
+    approved, _ = decide_mcp_permission(
+        _ShellRequest(), {}, allow_builtin_tools=True
+    )
+    assert approved == "approved"
+
+
+# --------------------------------------------------------------------------- #
 # The permission handler says no, on every session
 # --------------------------------------------------------------------------- #
 

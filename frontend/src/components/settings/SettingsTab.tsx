@@ -46,6 +46,11 @@ import {
 } from "../../lib/screenshot-preview-help";
 import toast from "react-hot-toast";
 import { parseCopilotLoginState } from "../../lib/copilot-login";
+import {
+  parseOpencodeCapabilityState,
+  UNKNOWN_OPENCODE_CAPABILITY_STATE,
+  type OpencodeCapabilityState,
+} from "../../lib/opencode-status";
 
 interface Props {
   settings: Settings;
@@ -61,6 +66,8 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
   >(null);
   const [copilotAvailable, setCopilotAvailable] = useState<boolean | null>(null);
   const [copilotLogin, setCopilotLogin] = useState<string | null>(null);
+  const [opencodeState, setOpencodeState] =
+    useState<OpencodeCapabilityState>(UNKNOWN_OPENCODE_CAPABILITY_STATE);
   const [showDeprecatedModels, setShowDeprecatedModels] = useState(false);
   const [isCheckingCapabilities, setIsCheckingCapabilities] = useState(false);
   const [appVersion, setAppVersion] = useState<string | null>(null);
@@ -136,6 +143,47 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
   // from the runtime rather than assuming a source checkout.
   const previewHelp = describePreviewRemediation(isPackagedDesktopRuntime());
 
+  // One place that folds a capabilities payload into state, so the initial
+  // load, the catalog refresh and the manual recheck can never disagree
+  // about Copilot, screenshot preview or the local OpenCode service. Fields
+  // a payload does not carry (the Copilot-only POST has no OpenCode fields)
+  // leave the previous answer untouched.
+  const applyCapabilities = (data: unknown) => {
+    if (typeof data !== "object" || data === null) return;
+    const payload = data as Record<string, unknown>;
+    if (typeof payload.screenshot_preview === "boolean") {
+      setScreenshotPreviewAvailable(payload.screenshot_preview);
+    }
+    if (typeof payload.copilot === "boolean") {
+      setCopilotAvailable(payload.copilot);
+      setCopilotLogin(
+        typeof payload.copilot_login === "string"
+          ? payload.copilot_login
+          : null
+      );
+    }
+    const opencode = parseOpencodeCapabilityState(data);
+    setOpencodeState((previous) => ({
+      available: opencode.available ?? previous.available,
+      version: opencode.version ?? previous.version,
+      modelCount: opencode.modelCount ?? previous.modelCount,
+    }));
+  };
+
+  // The card below shows the capabilities probe, falling back to what the
+  // catalog itself says about the OpenCode group when no probe has landed.
+  const opencodeCatalogGroup = catalog.providers.find(
+    (provider) => provider.id === "opencode"
+  );
+  const opencodeKnownAvailable =
+    opencodeState.available ??
+    (opencodeCatalogGroup ? opencodeCatalogGroup.available : null);
+  const opencodeKnownModelCount =
+    opencodeState.modelCount ??
+    (opencodeCatalogGroup?.available
+      ? opencodeCatalogGroup.models.length
+      : null);
+
   useEffect(() => {
     let cancelled = false;
     const token = initialCopilotToken.current?.trim();
@@ -157,13 +205,7 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
     )
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
-        if (!cancelled && data && typeof data.screenshot_preview === "boolean") {
-          setScreenshotPreviewAvailable(data.screenshot_preview);
-        }
-        if (!cancelled && data && typeof data.copilot === "boolean") {
-          setCopilotAvailable(data.copilot);
-          setCopilotLogin(data.copilot_login ?? null);
-        }
+        if (!cancelled && data) applyCapabilities(data);
       })
       .catch(() => {
         /* leave as null — don't show a false alarm if the backend is unreachable */
@@ -219,9 +261,7 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
           : undefined
       );
       if (!response.ok) return;
-      const data = await response.json();
-      setCopilotAvailable(Boolean(data.copilot));
-      setCopilotLogin(data.copilot_login ?? null);
+      applyCapabilities(await response.json());
     } catch {
       toast.error("Could not refresh the model list");
     }
@@ -245,14 +285,7 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
         `${HTTP_BACKEND_URL}/api/capabilities?refresh=true`
       );
       if (!response.ok) throw new Error(String(response.status));
-      const data = await response.json();
-      if (typeof data.screenshot_preview === "boolean") {
-        setScreenshotPreviewAvailable(data.screenshot_preview);
-      }
-      if (typeof data.copilot === "boolean") {
-        setCopilotAvailable(data.copilot);
-        setCopilotLogin(data.copilot_login ?? null);
-      }
+      applyCapabilities(await response.json());
     } catch {
       toast.error("Could not reach the backend to check again");
     } finally {
@@ -883,6 +916,137 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
             </div>
           </div>
 
+          {/* OpenCode — a local service on this machine, like Copilot sign-in */}
+          <div className="rounded-lg border border-gray-200 bg-white dark:border-zinc-700 dark:bg-zinc-800/60">
+            <div className="border-b border-gray-100 px-4 py-3 dark:border-zinc-700">
+              <h2 className="text-sm font-medium text-gray-900 dark:text-white">
+                OpenCode (local service)
+              </h2>
+            </div>
+            <div className="p-4">
+              {opencodeKnownAvailable === true ? (
+                <div className="flex items-start gap-2.5">
+                  <BsCheckCircleFill className="mt-0.5 shrink-0 text-emerald-500" />
+                  <div>
+                    <p className="text-sm text-gray-700 dark:text-zinc-300">
+                      Local OpenCode service found
+                      {opencodeState.version
+                        ? ` (v${opencodeState.version})`
+                        : ""}
+                      {opencodeKnownModelCount !== null
+                        ? ` — ${opencodeKnownModelCount} free-pool vision model${opencodeKnownModelCount === 1 ? "" : "s"} available`
+                        : ""}
+                    </p>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-zinc-400">
+                      shot2code can generate through your local OpenCode
+                      service — no shot2code API key needed. Its models
+                      appear under{" "}
+                      <span className="notranslate" translate="no">
+                        OpenCode
+                      </span>{" "}
+                      in Models above, discovered live from the service.
+                      OpenCode lists its free-tier models as free for a
+                      limited time, with daily request limits on some
+                      models; see{" "}
+                      <a
+                        href="https://opencode.ai/docs/zen/"
+                        className="text-violet-600 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        opencode.ai/docs/zen
+                      </a>
+                      . OpenCode runs use shot2code&apos;s canonical tools
+                      (files, search, images, preview) through a plugin
+                      bridge, with the same settings gating as every other
+                      provider.
+                    </p>
+                  </div>
+                </div>
+              ) : opencodeKnownAvailable === false ? (
+                <p className="text-xs text-gray-500 dark:text-zinc-400">
+                  No local OpenCode service found on this machine. Install{" "}
+                  <a
+                    href="https://opencode.ai"
+                    className="text-violet-600 hover:text-violet-700 dark:text-violet-400 dark:hover:text-violet-300"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    OpenCode
+                  </a>{" "}
+                  and run it once so its background service registers, then
+                  recheck capabilities below — or set{" "}
+                  <code className="rounded bg-gray-100 px-1 dark:bg-zinc-700">
+                    OPENCODE_BASE_URL
+                  </code>{" "}
+                  to point shot2code at a running{" "}
+                  <code className="rounded bg-gray-100 px-1 dark:bg-zinc-700">
+                    opencode serve
+                  </code>
+                  . When one is reachable, its free-pool vision models
+                  appear under OpenCode in Models above. GitHub Copilot and
+                  every other provider keep working exactly as before.
+                </p>
+              ) : (
+                <p className="text-xs text-gray-500 dark:text-zinc-400">
+                  Checking for a local OpenCode service…
+                </p>
+              )}
+
+              <div className="mt-4 space-y-4 border-t border-gray-100 pt-4 dark:border-zinc-700">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-gray-700 dark:text-zinc-300">
+                      Allow OpenCode built-in shell &amp; file tools
+                    </p>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-zinc-400">
+                      Lets OpenCode variants also use the local service&apos;s
+                      own shell and file-edit tools (`shell`, `edit`,
+                      `write`) in the session&apos;s throwaway folder, on top
+                      of shot2code&apos;s canonical tools. Shell runs commands
+                      on this machine.
+                    </p>
+                  </div>
+                  <Switch
+                    id="opencode-builtin-tools"
+                    checked={settings.agentBuiltinToolsEnabled ?? false}
+                    onCheckedChange={(checked) =>
+                      setSettings((current) => ({
+                        ...current,
+                        agentBuiltinToolsEnabled: checked,
+                      }))
+                    }
+                    aria-label="Allow OpenCode built-in shell and file tools"
+                  />
+                </div>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-gray-700 dark:text-zinc-300">
+                      Allow OpenCode built-in web fetch/search (unbounded)
+                    </p>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-zinc-400">
+                      Lets OpenCode variants use its own `webfetch`/`websearch`
+                      built-ins, whose results reach the model uncapped and
+                      unlabelled. Denied by default; shot2code&apos;s bounded
+                      search and page reading are the safe path.
+                    </p>
+                  </div>
+                  <Switch
+                    id="opencode-builtin-web-fetch"
+                    checked={settings.agentBuiltinWebFetchEnabled ?? false}
+                    onCheckedChange={(checked) =>
+                      setSettings((current) => ({
+                        ...current,
+                        agentBuiltinWebFetchEnabled: checked,
+                      }))
+                    }
+                    aria-label="Allow OpenCode built-in web fetch and search"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
           {/* Copilot SDK BYOK — an additive runtime, never a re-route */}
           <CopilotSdkByokSettings
             settings={byokSettings}
@@ -964,15 +1128,70 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
               />
             </div>
 
-            {/* The runtime-owned built-in stays blocked. The canonical page
-                reader above is the safe replacement because shot2code sees and
-                bounds its result before a model does. */}
+            <div className="mt-4 flex items-start justify-between gap-4 border-t border-gray-100 pt-4 dark:border-zinc-700">
+              <div>
+                <p className="text-sm text-gray-700 dark:text-zinc-300">
+                  Allow agent built-in shell &amp; file tools
+                </p>
+                <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-500 dark:text-zinc-400">
+                  Lets Copilot and OpenCode variants also use their runtimes&apos;
+                  own shell and file-edit tools, on top of shot2code&apos;s
+                  canonical tools. Shell runs commands on this machine, and
+                  built-in file edits happen on disk outside shot2code&apos;s
+                  preview and history — prefer create_file/edit_file for
+                  previewed results. OpenCode edits stay in its throwaway
+                  session folder.
+                </p>
+              </div>
+              <Switch
+                id="agent-builtin-tools"
+                checked={settings.agentBuiltinToolsEnabled ?? false}
+                onCheckedChange={(checked) =>
+                  setSettings((current) => ({
+                    ...current,
+                    agentBuiltinToolsEnabled: checked,
+                  }))
+                }
+                aria-label="Allow agent built-in shell and file tools"
+              />
+            </div>
+
+            <div className="mt-4 flex items-start justify-between gap-4">
+              <div>
+                <p className="text-sm text-gray-700 dark:text-zinc-300">
+                  Allow built-in web page fetching (unbounded)
+                </p>
+                <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-500 dark:text-zinc-400">
+                  Lets Copilot (<code className="font-mono">web_fetch</code>)
+                  and OpenCode (<code className="font-mono">webfetch</code>)
+                  fetch whole pages straight into the model&apos;s context:
+                  no size cap, no untrusted-content label, no per-run budget,
+                  and any host the runtime can reach. Denied by default —
+                  shot2code&apos;s bounded page reading below is the safe path.
+                </p>
+              </div>
+              <Switch
+                id="agent-builtin-web-fetch"
+                checked={settings.agentBuiltinWebFetchEnabled ?? false}
+                onCheckedChange={(checked) =>
+                  setSettings((current) => ({
+                    ...current,
+                    agentBuiltinWebFetchEnabled: checked,
+                  }))
+                }
+                aria-label="Allow built-in web page fetching"
+              />
+            </div>
+
+            {/* The runtime-owned built-in stays blocked by default. The
+                canonical page reader above is the safe replacement because
+                shot2code sees and bounds its result before a model does. */}
             <div
               data-testid="copilot-web-fetch-unavailable"
               className="mt-4 border-t border-gray-100 pt-4 dark:border-zinc-700"
             >
               <p className="text-sm text-gray-700 dark:text-zinc-300">
-                Copilot&apos;s built-in page fetching stays blocked
+                Copilot&apos;s built-in page fetching stays blocked by default
               </p>
               <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-500 dark:text-zinc-400">
                 Copilot's runtime also has a built-in{" "}
@@ -992,7 +1211,8 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
                 address and redirects, strips active HTML, caps bytes and text,
                 labels the result untrusted and counts it against separate
                 per-turn and per-generation budgets. Any URL the Copilot
-                runtime asks to open through its built-in remains denied.
+                runtime asks to open through its built-in remains denied
+                unless you explicitly enable the unbounded switch above.
               </p>
             </div>
           </div>

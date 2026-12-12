@@ -130,6 +130,89 @@ set as well. `env` and `headers` may hold tokens: they are masked in the list,
 masked and read-only in the editor until revealed, and excluded from
 `stripIntegrationSecrets`.
 
+## OpenCode local service provider
+
+Additive, like BYOK: selecting an `opencode/...` model never re-routes a
+native or Copilot selection, and Copilot remains the primary no-key path.
+
+OpenCode V2's SDKs are TypeScript (`@opencode/sdk` embeds the host
+in-process; `@opencode/client` is a generated HTTP client) and the backend
+is Python, so `backend/opencode_client.py` is a thin client over the same
+HTTP API the TS client is generated from. Discovery mirrors the JS
+`Service` API: `OPENCODE_BASE_URL`/`OPENCODE_PASSWORD` win; otherwise the
+registration file at `$XDG_STATE_HOME/opencode/service.json` or
+`~/.local/state/opencode/service.json` supplies the URL and per-install
+password, sent as HTTP Basic `opencode:<password>`. The password is never
+returned by the catalog, capabilities route, logs or errors.
+`get_opencode_snapshot()` is the cached, bounded (3s) probe — a localhost
+GET, so unlike Copilot's it is safe on the request path; `main.py` also
+warms it as a background optional-startup task after the usual delay. Do
+not move Copilot-style process probing back onto the loop for this.
+
+There is deliberately **no curated OpenCode model table** (`llm.py` has no
+OpenCode members, like `sdk-byok`): `model_catalog._opencode_models` builds
+entries straight from the live `/api/model` list, addressed by discovered
+selection ids `opencode/<service model id>` (parsed in
+`integrations/config.py`, runtime `"opencode"`, neutral non-reasoning
+template for internal prompt shape only). The guardrails live in
+`opencode_client.is_offerable_free_vision_model`: the service's own
+`opencode` provider, image input, tool calling, chat type, enabled, and
+**every published cost tier at $0** — a model with no published tiers is
+never assumed free. So a retired or newly-priced model drops out on its
+own, a newly added free model appears with no shot2code change, and
+text-only free models (e.g. Big Pickle) are excluded because
+screenshot-to-code cannot use them. Free-tier wording
+follows the free-allowance rules below — `OPENCODE_FREE_MODELS_NOTE` says
+"free for a limited time", some models carry daily/regional limits, and
+cites https://opencode.ai/docs/zen/; never "free" unqualified. Some free
+models collect data during their free period (OpenCode's privacy notes), so
+docs must not present them as a private default.
+
+`agent/providers/opencode.py` bridges shot2code's canonical tools into a
+throwaway temp-location session: a generated V2 plugin
+(`ctx.tool.transform`, `codemode: false`, written to
+`.opencode/plugins/shot2code-tools/index.ts` in the location) registers the
+factory's canonical definitions, and each call parks on an HTTP bridge
+future (`routes/opencode_bridge.py`, per-session token, registered in
+`opencode_bridge.py` alongside the provider) until the engine executes it —
+the Copilot parked-future pattern over HTTP. Session permissions deny the
+dangerous built-in actions by name (`shell`, `edit`, `webfetch`,
+`websearch`, `external_directory`, `subagent`, `question`). **Never** use a
+blanket `{"action": "*", "effect": "deny"}`: verified live against V2.4.4,
+it makes every generation fail within a second with a spurious
+`provider.free-limit` 429 while the CLI and targeted denies on the same
+models/accounts succeed. Shot2code's flattened prompt (system block + user
+text + image data-URL files, video sampled to frames, attachments capped at
+five) carries a runtime note matching the mode: bridged tools → use them;
+plugin unverified → text-only complete-HTML reply (the fallback, since the
+plugin list endpoint lags session creation and must not gate the prompt —
+verified live that tools are present by the first model step even when the
+list is still empty). Text/reasoning deltas and the authoritative finish
+come from the filtered SSE feed plus a message poller; failures
+(`provider.free-limit` included) are classified through `provider_errors`,
+which also owns the hedged OpenCode quota wording (the provider carries
+only the upstream message — composing in both places nested the text).
+OpenCode's own tool executions surface as external feed events, with
+bridged canonical names skipped (the engine already reports those). MCP is
+not bridged into OpenCode sessions, and video is not offered
+(`supports_video=False`).
+
+**Built-in opt-ins (both agent runtimes).** Settings →
+`agentBuiltinToolsEnabled` / `agentBuiltinWebFetchEnabled` (default off)
+lift the denies/blocks per run: OpenCode session permissions drop the
+named denies; Copilot's `ToolSet` gains `builtin:*` (paired with a
+`builtin:web_fetch` wire exclusion unless fetch is also opted in, and the
+route is naturally gated by `assert_no_blocked_builtins(allow_web_fetch=…,
+excluded_tools=…)`) and its permission handler approves built-in requests.
+The defaults and every test that locks them are unchanged — one capability
+never implies the other, canonical search still supersedes built-in search,
+and `web_fetch` stays blocked unless its own switch is on. The opt-ins
+exist because the maintainer asked for full capability parity; the Settings
+copy carries the risks (shell runs on the user's machine; built-in edits
+bypass preview/history; unbounded fetch cannot be bounded, labelled or
+budgeted — see `BLOCKED_BUILTIN_TOOLS`). Do not flip these defaults on
+without revisiting that rationale.
+
 ## Provider-neutral web search
 
 `backend/web_search/` owns one canonical tool, **`search_web`**, and every
@@ -608,7 +691,7 @@ Services (see `README.md` for the canonical commands):
 - Frontend talks to the backend over a WebSocket (`VITE_WS_BACKEND_URL`, default `ws://127.0.0.1:7001`); generation streams over that socket, other routes are plain HTTP.
 
 Non-obvious caveats:
-- Generation needs either GitHub Copilot credentials (`gh auth login` or a stored `copilot` login) **or** an LLM key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) in `backend/.env` or the Settings dialog. With none of these, generation fails fast. Image generation is separate: `REPLICATE_API_KEY` (the default backend, settable in `backend/.env` *or* the Settings dialog), or the optional `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`, or an OpenAI-compatible image endpoint configured in Settings.
+- Generation needs either GitHub Copilot credentials (`gh auth login` or a stored `copilot` login), a reachable local OpenCode service with a curated model selected, **or** an LLM key (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`) in `backend/.env` or the Settings dialog. With none of these, generation fails fast. Image generation is separate: `REPLICATE_API_KEY` (the default backend, settable in `backend/.env` *or* the Settings dialog), or the optional `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`, or an OpenAI-compatible image endpoint configured in Settings.
 - Playwright Chromium powers the optional "Screenshot preview" tool; Settings shows whether it is available. The backend `Dockerfile` accepts `--build-arg INSTALL_CHROMIUM=false` to skip it.
 - Web search is off by default and needs no key to try: Tavily's keyless trial is an explicit opt-in in Settings. `TAVILY_API_KEY` / `EXA_API_KEY` in `backend/.env` are consulted only for the provider the request selected, and only when that request carries no key of its own.
 - `pnpm install` prints an "Ignored build scripts (esbuild, puppeteer)" warning — harmless.

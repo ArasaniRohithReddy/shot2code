@@ -407,11 +407,53 @@ describe("credential source labels", () => {
     expect(credentialSourceLabel("environment")).toBe("Backend .env");
     expect(credentialSourceLabel("session")).toBe("Signed in");
     expect(credentialSourceLabel("sdk-byok")).toBe("Copilot SDK BYOK");
+    expect(credentialSourceLabel("local")).toBe("Local OpenCode service");
   });
 
   it("says nothing when the provider has no credential", () => {
     expect(credentialSourceLabel(null)).toBeNull();
     expect(credentialSourceLabel(undefined)).toBeNull();
+  });
+});
+
+describe("parsing the opencode provider", () => {
+  it("reads the discovered local-service group and its models", () => {
+    const parsed = parseModelCatalog({
+      providers: [
+        {
+          id: "opencode",
+          label: "OpenCode",
+          available: true,
+          credential_label: "local OpenCode service",
+          credential_source: "local",
+          source_kind: "discovered",
+          detail: "Local OpenCode service on this machine.",
+          models: [
+            {
+              id: "opencode/muse-ember-1.1-free",
+              provider: "opencode",
+              label: "Muse Ember 1.1 Free",
+              family: "Muse Ember 1.1 Free",
+              status: "available",
+              recommended: false,
+              supports_video: false,
+              runtime: "opencode",
+            },
+          ],
+          unsupported_model_ids: [],
+        },
+      ],
+      stale_selection: [],
+      integration_diagnostics: [],
+    });
+
+    const group = parsed.providers[0];
+    expect(group.id).toBe("opencode");
+    expect(group.source_kind).toBe("discovered");
+    expect(group.credential_source).toBe("local");
+    expect(group.models[0].id).toBe("opencode/muse-ember-1.1-free");
+    expect(group.models[0].runtime).toBe("opencode");
+    expect(group.unsupported_model_ids).toEqual([]);
   });
 });
 

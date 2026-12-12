@@ -58,6 +58,7 @@ class TestModelCatalogEndpoint:
         by_id = providers(response.json())
         assert set(by_id) == {
             "copilot",
+            "opencode",
             "openai",
             "anthropic",
             "gemini",

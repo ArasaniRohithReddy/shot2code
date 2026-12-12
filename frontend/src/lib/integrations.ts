@@ -25,6 +25,7 @@ import {
   isByokSelectionId,
   normalizeCopilotSdkByokSettings,
   parseByokSelectionId,
+  parseOpencodeSelectionId,
   runtimeOfSelectionId,
   toByokWirePayload,
   type ByokProvider,
@@ -256,7 +257,7 @@ export interface ModelSelectionEntry {
    * resolve the selection if the identity ever fails to parse.
    */
   wireModel?: string;
-  provider?: ByokProvider;
+  provider?: ByokProvider | "opencode";
 }
 
 /**
@@ -294,6 +295,11 @@ export function buildModelSelections(
     if (parsed?.isCustom && parsed.wireModel) {
       entry.wireModel = parsed.wireModel;
       entry.provider = parsed.provider;
+    }
+    const opencodeModelId = parseOpencodeSelectionId(id);
+    if (opencodeModelId) {
+      entry.wireModel = opencodeModelId;
+      entry.provider = "opencode";
     }
     entries.push(entry);
     if (entries.length >= MAX_MODEL_SELECTIONS) break;

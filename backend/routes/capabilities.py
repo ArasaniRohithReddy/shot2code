@@ -12,6 +12,7 @@ from copilot_auth import (
     probe_copilot_auth,
 )
 from copilot_login import LoginState, login_manager
+from opencode_client import get_opencode_snapshot, is_offerable_free_vision_model
 from preview_screenshot import (
     is_screenshot_preview_available,
     probe_screenshot_preview,
@@ -68,6 +69,10 @@ class Capabilities(BaseModel):
     copilot: bool
     copilot_login: str | None = None
     copilot_models: list[CopilotModel] = []
+    # Additive: older frontends ignore these entirely.
+    opencode: bool = False
+    opencode_version: str | None = None
+    opencode_models: list[CopilotModel] = []
 
 
 class CopilotCapabilitiesRequest(BaseModel):
@@ -81,6 +86,7 @@ async def get_capabilities(refresh: bool = False) -> Capabilities:
     copilot_available = await probe_copilot_auth(force=refresh)
     if refresh:
         await probe_screenshot_preview(force=True)
+    opencode_snapshot = await get_opencode_snapshot(force=refresh)
     return Capabilities(
         screenshot_preview=is_screenshot_preview_available(),
         copilot=copilot_available,
@@ -90,6 +96,15 @@ async def get_capabilities(refresh: bool = False) -> Capabilities:
             for m in copilot_models()
         ]
         if copilot_available
+        else [],
+        opencode=opencode_snapshot.available,
+        opencode_version=opencode_snapshot.version,
+        opencode_models=[
+            CopilotModel(id=model.id, vision=model.vision)
+            for model in opencode_snapshot.models
+            if is_offerable_free_vision_model(model)
+        ]
+        if opencode_snapshot.available
         else [],
     )
 

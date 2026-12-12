@@ -201,6 +201,8 @@ function App() {
       selectedModels: [],
       isImageGenerationEnabled: true,
       copilotWebSearchEnabled: false,
+      agentBuiltinToolsEnabled: false,
+      agentBuiltinWebFetchEnabled: false,
       editorTheme: EditorTheme.COBALT,
       generatedCodeConfig: Stack.HTML_TAILWIND,
       codeGenerationModel: CodeGenerationModel.GEMINI_3_FLASH_PREVIEW_MINIMAL,

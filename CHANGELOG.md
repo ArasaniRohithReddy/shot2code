@@ -11,6 +11,25 @@ in this file; see the git history for those changes.
 
 ## [Unreleased]
 
+### Added
+
+- **OpenCode local-service provider.** A locally running OpenCode service
+  (discovered from its registration file, or `OPENCODE_BASE_URL`) appears as
+  its own model group, offering vision models discovered live from the
+  service — including OpenCode's free-tier pool, which OpenCode offers for
+  a limited time with daily limits on some models; retired or newly priced
+  models drop out automatically. GitHub Copilot and every other provider
+  are unchanged. OpenCode runs bridge shot2code's canonical tools (files,
+  search, images, preview) through a generated plugin with token-parked
+  futures, falling back to complete-HTML text replies if the plugin does
+  not load.
+- **Opt-in agent built-in tools (both runtimes).** Settings can now
+  explicitly enable Copilot/OpenCode built-in shell & file tools and the
+  unbounded built-in web fetch per run. Both stay off by default:
+  canonical tools remain the bounded, previewed path, and built-in shell
+  execution / unbounded fetching carry the risks stated next to the
+  switches.
+
 ## [0.6.1] - 2026-10-05
 
 Released as [shot2code v0.6.1](https://github.com/ArasaniRohithReddy/shot2code/releases/tag/v0.6.1).
