@@ -678,7 +678,8 @@ models collect data to improve the model — see OpenCode's own privacy notes
 before sending sensitive screenshots.
 
 Runs through OpenCode are deliberately tool-less: the session is created in a
-throwaway directory with every OpenCode tool denied, the model replies with
+throwaway directory with OpenCode's dangerous tools denied by name (shell,
+file edits, web fetch/search), the model replies with
 the complete page as text, and shot2code extracts and previews it like any
 other provider's text answer. So OpenCode variants do not get shot2code's
 file/image/search tools, MCP tools, or multi-file project output yet (a

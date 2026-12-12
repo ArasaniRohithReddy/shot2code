@@ -492,10 +492,23 @@ class TestProviderTurn:
             "providerID": "opencode",
             "id": "muse-ember-1.1-free",
         }
-        # Tools are denied outright: the session may only talk.
-        assert create_body["permissions"] == [
-            {"action": "*", "resource": "*", "effect": "deny"}
-        ]
+        # Dangerous tools are denied by name; a blanket "*" deny must never
+        # come back (it makes the live service fail every generation with a
+        # spurious free-limit 429 - verified against V2.4.4).
+        permissions = create_body["permissions"]
+        denied_actions = {
+            rule["action"] for rule in permissions if rule["effect"] == "deny"
+        }
+        assert denied_actions == {
+            "shell",
+            "edit",
+            "webfetch",
+            "websearch",
+            "external_directory",
+            "subagent",
+            "question",
+        }
+        assert "*" not in denied_actions
         prompt_body = json.loads(
             by_key["POST /api/session/ses_test123/prompt"].content
         )
@@ -544,10 +557,18 @@ class TestProviderTurn:
 
         with pytest.raises(OpencodeGenerationError) as raised:
             await session.stream_turn(on_event)
-        message = str(raised.value)
-        assert "rate limiting or out of quota" in message
-        assert "limited time" in message
-        assert "opencode.ai/docs/zen" in message
+        # The provider carries only the upstream wording; provider_errors
+        # composes the user-facing message (with the hedged free-tier note)
+        # exactly once - composing in both places nested it in the UI.
+        assert str(raised.value) == "Free usage limit reached."
+        from provider_errors import classify_provider_error
+
+        info = classify_provider_error(raised.value, "opencode")
+        assert info.category == "quota"
+        assert info.message.count("rate limiting or out of quota") == 1
+        assert "limited time" in info.message
+        assert "opencode.ai/docs/zen" in info.message
+        assert "Free usage limit reached." in info.message
         await session.close()
 
     async def test_missing_service_fails_before_any_http(

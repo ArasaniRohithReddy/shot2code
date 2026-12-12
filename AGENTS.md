@@ -169,8 +169,13 @@ models collect data during their free period (OpenCode's privacy notes), so
 docs must not present them as a private default.
 
 `agent/providers/opencode.py` runs a *tool-less* session: a throwaway temp
-location, a deny-all session permissions ruleset (verified live: the model
-call still happens, no OpenCode tool can execute), shot2code's flattened
+location, and session permissions that deny the dangerous actions by name
+(`shell`, `edit`, `webfetch`, `websearch`, `external_directory`, `subagent`,
+`question`). **Never** use a blanket `{"action": "*", "effect": "deny"}`:
+verified live against V2.4.4, it makes every generation fail within a
+second with a spurious `provider.free-limit` 429 while the CLI and targeted
+denies on the same models/accounts succeed — the agent path only works with
+the agent's own baseline rules plus targeted denies. Shot2code's flattened
 prompt (system block + user text + image data-URL files, video sampled to
 frames, attachments capped at five) plus a runtime note that overrides tool
 instructions and asks for the complete HTML document as text. Text/reasoning

@@ -416,6 +416,19 @@ def classify_provider_error(
     if category == "model" and is_capability_gap(text):
         headline = f"{label} accepted the request but the model cannot run it."
         action = CAPABILITY_ACTION
+    if provider == "opencode" and category == "quota":
+        # The one quota answer that must carry its hedge inline: OpenCode's
+        # free tier is limited-time with daily limits, and saying so here -
+        # attributed, scoped, linked - is what keeps the UI from promising
+        # a permanent allowance. See the free-allowance rules in AGENTS.md.
+        headline = "OpenCode is rate limiting or out of quota right now."
+        action = (
+            "Its free-tier models are offered for a limited time and some "
+            "carry daily request limits, and the allowance can change "
+            "(see https://opencode.ai/docs/zen/). Wait for the limit to "
+            "reset, connect another provider in OpenCode, or pick a "
+            "different model."
+        )
 
     message = f"{headline} {action}"
     if detail:

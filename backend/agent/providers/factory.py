@@ -183,8 +183,8 @@ def create_provider_session(
     # must run before provider dispatch on that template.
     if opencode_model_id is not None:
         # No key check and no tool serialization: the session runs against the
-        # user's local OpenCode service with every OpenCode tool denied (see
-        # providers/opencode.py), so canonical tools cannot be offered to it.
+        # user's local OpenCode service with dangerous tools denied by name
+        # (see providers/opencode.py), so canonical tools cannot be offered.
         # Discovery is deferred to the first turn, like the Copilot client
         # start, so a missing service fails with its own actionable message
         # instead of blocking session creation here.

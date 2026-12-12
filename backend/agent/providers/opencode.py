@@ -8,9 +8,11 @@ disk outside the engine's file state, preview streaming and run recording, so
 this provider deliberately runs the session the other way round:
 
 * a throwaway session location in a temp directory,
-* a deny-all session permission ruleset, so no OpenCode tool (edit, bash,
-  web fetch, ...) can execute - verified live against the V2 API, the model
-  call still happens,
+* targeted permission denies for the dangerous tools (shell, file edits,
+  web fetch/search, external directories, subagents, user questions) - a
+  blanket ``*`` deny was tried first and rejects every generation with a
+  spurious ``provider.free-limit`` 429 on a live V2 service, while targeted
+  denies generate normally and still execute no tool,
 * shot2code's flattened system+user prompt and screenshot attachments as the
   single user message,
 * text deltas streamed back as ``assistant_delta``/``thinking_delta`` events,
@@ -59,7 +61,7 @@ from opencode_client import (
     make_client,
     stream_events,
 )
-from provider_errors import category_action, classify_error_text, redact_secrets
+from provider_errors import redact_secrets
 from video import extract_evenly_spaced_frames
 
 
@@ -74,6 +76,25 @@ _UNAVAILABLE_MESSAGE = (
     "it once so its background service registers itself, or set "
     "OPENCODE_BASE_URL to a running `opencode serve` instance, then try again."
 )
+
+# Verified live against the V2.4.4 service (2026-12): a blanket
+# ``{"action": "*", "effect": "deny"}`` ruleset makes *every* generation fail
+# within a second with ``provider.free-limit`` (429), while the same session
+# with default permissions - or with only these targeted denies - completes
+# normally through the CLI-identical agent path. The upstream mechanism is
+# opaque, so the ruleset denies each dangerous action by name and leaves the
+# agent's own read-only defaults (read/glob/grep/skill in the throwaway
+# location) alone. ``external_directory`` denied is what confines reads to
+# the session location.
+_SESSION_PERMISSIONS: list[dict[str, str]] = [
+    {"action": "shell", "resource": "*", "effect": "deny"},
+    {"action": "edit", "resource": "*", "effect": "deny"},
+    {"action": "webfetch", "resource": "*", "effect": "deny"},
+    {"action": "websearch", "resource": "*", "effect": "deny"},
+    {"action": "external_directory", "resource": "*", "effect": "deny"},
+    {"action": "subagent", "resource": "*", "effect": "deny"},
+    {"action": "question", "resource": "*", "effect": "deny"},
+]
 
 _RUNTIME_NOTE = """
 
@@ -178,23 +199,16 @@ def build_opencode_prompt(
     return prompt, _cap_attachments(files)
 
 
-def _error_message(error_type: str, message: str, status: int | None) -> str:
-    """User wording for a failed OpenCode session, classified like others."""
-    text = f"{error_type} {message}"
-    category = classify_error_text(text, status)
-    headline = "OpenCode could not finish this generation."
-    if category == "quota":
-        headline = (
-            "OpenCode is rate limiting or out of quota right now. Its "
-            "free-tier models are offered for a limited time and some carry "
-            "daily request limits (see https://opencode.ai/docs/zen/)."
-        )
-    elif category == "model":
-        headline = "OpenCode does not offer the requested model here."
-    safe_detail = redact_secrets(" ".join(message.split()))[:300]
-    action = category_action(category)
-    detail = f" ({safe_detail})" if safe_detail else ""
-    return f"{headline} {action}{detail}"
+def _upstream_message(message: str, fallback: str) -> str:
+    """The service's own failure wording, redacted and bounded.
+
+    Deliberately *only* the upstream text: ``provider_errors`` composes the
+    user-facing headline, action and hedged free-tier note exactly once for
+    every provider (see the OpenCode quota case there). Composing here as
+    well nested the whole message inside itself in the UI.
+    """
+    safe = redact_secrets(" ".join(message.split()))[:300]
+    return safe or fallback
 
 
 def _generation_error_from_http(response: httpx.Response, context: str) -> OpencodeGenerationError:
@@ -211,9 +225,11 @@ def _generation_error_from_http(response: httpx.Response, context: str) -> Openc
         error_type = tag if isinstance(tag, str) else ""
     if not message:
         message = f"{context} failed with HTTP {response.status_code}"
+    safe = _upstream_message(message, f"HTTP {response.status_code}")
+    # The tag rides in detail (which the classifier reads) without polluting
+    # the message shown to the user.
     return OpencodeGenerationError(
-        _error_message(error_type, message, response.status_code),
-        detail=f"{context}: HTTP {response.status_code}",
+        safe, detail=f"{context}: {error_type} {safe}".strip()
     )
 
 
@@ -237,15 +253,11 @@ def _assistant_text_and_error(
         )
         if is_failure and isinstance(error, dict):
             err_message = error.get("message")
-            err_type = error.get("type")
-            err_status = error.get("status")
-            failure = OpencodeGenerationError(
-                _error_message(
-                    err_type if isinstance(err_type, str) else "",
-                    err_message if isinstance(err_message, str) else "",
-                    err_status if isinstance(err_status, int) else None,
-                )
+            safe = _upstream_message(
+                err_message if isinstance(err_message, str) else "",
+                "the OpenCode session failed",
             )
+            failure = OpencodeGenerationError(safe, detail=safe)
             continue
         if item.get("type") != "assistant":
             continue
@@ -340,11 +352,11 @@ class OpencodeProviderSession(ProviderSession):
                     "title": "shot2code generation",
                     "location": {"directory": self._location_dir},
                     "model": {"providerID": provider_id, "id": model_id},
-                    # Deny every OpenCode tool: this session must only talk.
-                    # shot2code owns files, previews and tool execution.
-                    "permissions": [
-                        {"action": "*", "resource": "*", "effect": "deny"}
-                    ],
+                    # Deny the dangerous tools by name: this session must
+                    # only talk. shot2code owns files, previews and tool
+                    # execution. (A blanket "*" deny breaks generation on
+                    # the live service - see _SESSION_PERMISSIONS.)
+                    "permissions": _SESSION_PERMISSIONS,
                 },
             )
             if created.status_code >= 400:
