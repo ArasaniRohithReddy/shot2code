@@ -956,8 +956,10 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
                       >
                         opencode.ai/docs/zen
                       </a>
-                      . OpenCode runs are text-only for now: they do not get
-                      shot2code&apos;s file, image or search tools.
+                      . OpenCode runs use shot2code&apos;s canonical tools
+                      (files, search, images, preview) through a plugin
+                      bridge, with the same settings gating as every other
+                      provider.
                     </p>
                   </div>
                 </div>
@@ -990,6 +992,58 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
                   Checking for a local OpenCode service…
                 </p>
               )}
+
+              <div className="mt-4 space-y-4 border-t border-gray-100 pt-4 dark:border-zinc-700">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-gray-700 dark:text-zinc-300">
+                      Allow OpenCode built-in shell &amp; file tools
+                    </p>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-zinc-400">
+                      Lets OpenCode variants also use the local service&apos;s
+                      own shell and file-edit tools (`shell`, `edit`,
+                      `write`) in the session&apos;s throwaway folder, on top
+                      of shot2code&apos;s canonical tools. Shell runs commands
+                      on this machine.
+                    </p>
+                  </div>
+                  <Switch
+                    id="opencode-builtin-tools"
+                    checked={settings.agentBuiltinToolsEnabled ?? false}
+                    onCheckedChange={(checked) =>
+                      setSettings((current) => ({
+                        ...current,
+                        agentBuiltinToolsEnabled: checked,
+                      }))
+                    }
+                    aria-label="Allow OpenCode built-in shell and file tools"
+                  />
+                </div>
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <p className="text-sm text-gray-700 dark:text-zinc-300">
+                      Allow OpenCode built-in web fetch/search (unbounded)
+                    </p>
+                    <p className="mt-1 text-xs text-gray-500 dark:text-zinc-400">
+                      Lets OpenCode variants use its own `webfetch`/`websearch`
+                      built-ins, whose results reach the model uncapped and
+                      unlabelled. Denied by default; shot2code&apos;s bounded
+                      search and page reading are the safe path.
+                    </p>
+                  </div>
+                  <Switch
+                    id="opencode-builtin-web-fetch"
+                    checked={settings.agentBuiltinWebFetchEnabled ?? false}
+                    onCheckedChange={(checked) =>
+                      setSettings((current) => ({
+                        ...current,
+                        agentBuiltinWebFetchEnabled: checked,
+                      }))
+                    }
+                    aria-label="Allow OpenCode built-in web fetch and search"
+                  />
+                </div>
+              </div>
             </div>
           </div>
 

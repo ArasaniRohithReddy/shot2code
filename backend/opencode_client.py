@@ -313,7 +313,12 @@ async def stream_events(
     before prompting the session. This is a best-effort feed - the provider
     treats the session messages as authoritative and tolerates this ending.
     """
-    params = {"types": ",".join(types)}
+    # Repeated query params, NOT comma-joined: verified live against
+    # V2.4.4 - `?types=a,b` is rejected (400 InvalidRequestError, the whole
+    # string parsed as one enum value) while `?types=a&types=b` streams.
+    # The comma form silently killed this feed (collector swallows stream
+    # errors by design) and every delta arrived via the message poller.
+    params = [("types", event_type) for event_type in types]
     async with make_client(endpoint) as client:
         async with client.stream("GET", "/api/event", params=params) as response:
             response.raise_for_status()

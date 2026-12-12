@@ -885,6 +885,57 @@ class TestExternalToolSurfacing:
         assert session._queue.empty()
 
 
+class TestStreamEventsParams:
+    async def test_types_are_repeated_params_not_comma_joined(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Regression: `?types=a,b` is a 400 on the live service.
+
+        The whole comma string parses as one enum value, so the SSE feed
+        died silently and every delta arrived via the message poller -
+        including tool events, which therefore never surfaced.
+        """
+        from urllib.parse import parse_qs
+
+        seen_urls: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_urls.append(str(request.url))
+            body = "\n\n".join(
+                [
+                    'data: {"type":"session.text.delta","data":{"sessionID":"ses_other","delta":"no"}}',
+                    'data: {"type":"session.text.delta","data":{"sessionID":"ses_ours","delta":"hi"}}',
+                    'data: {"type":"session.tool.input.started","data":{"sessionID":"ses_ours","id":"c1","name":"shell"}}',
+                ]
+            )
+            return httpx.Response(200, content=body)
+
+        transport = httpx.MockTransport(handler)
+
+        def make_client(endpoint: Any, *, timeout: float = 900.0) -> httpx.AsyncClient:
+            return httpx.AsyncClient(
+                base_url=endpoint.base_url,
+                headers=endpoint.headers(),
+                transport=transport,
+                timeout=timeout,
+            )
+
+        monkeypatch.setattr(opencode_client, "make_client", make_client)
+        events = [
+            event
+            async for event in opencode_client.stream_events(
+                FAKE_ENDPOINT, "ses_ours"
+            )
+        ]
+        assert [e["type"] for e in events] == [
+            "session.text.delta",
+            "session.tool.input.started",
+        ]
+        query = parse_qs(seen_urls[0].split("?", 1)[1])
+        assert len(query["types"]) == 7
+        assert "session.tool.input.started" in query["types"]
+
+
 class TestMessageParsing:
     def test_text_parts_join_and_tool_parts_are_ignored(self) -> None:
         text, failure = _assistant_text_and_error(

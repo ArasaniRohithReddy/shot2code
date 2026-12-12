@@ -90,6 +90,17 @@ describe("the built-in opt-ins", () => {
     expect(SETTINGS_SOURCE).toContain("agentBuiltinWebFetchEnabled");
   });
 
+  it("also offers the built-ins from the OpenCode card", () => {
+    expect(SETTINGS_SOURCE).toContain('id="opencode-builtin-tools"');
+    expect(SETTINGS_SOURCE).toContain(
+      'aria-label="Allow OpenCode built-in shell and file tools"'
+    );
+    expect(SETTINGS_SOURCE).toContain('id="opencode-builtin-web-fetch"');
+    expect(SETTINGS_SOURCE).toContain(
+      'aria-label="Allow OpenCode built-in web fetch and search"'
+    );
+  });
+
   it("keeps the disclosure honest about the opt-in", () => {
     const text = blockFor("copilot-web-fetch-unavailable");
     expect(text).toContain("blocked by default");
