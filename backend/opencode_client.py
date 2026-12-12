@@ -302,6 +302,9 @@ async def stream_events(
         "session.reasoning.delta",
         "session.execution.succeeded",
         "session.execution.failed",
+        "session.tool.input.started",
+        "session.tool.success",
+        "session.tool.failed",
     ),
 ) -> AsyncIterator[dict[str, Any]]:
     """One filtered SSE subscription, yielded as parsed event objects.

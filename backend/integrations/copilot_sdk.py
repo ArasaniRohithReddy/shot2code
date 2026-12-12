@@ -121,38 +121,64 @@ def builtin_tool_blocked_reason(name: str) -> str | None:
     return None
 
 
-def blocked_builtins_in(tool_set: Any) -> list[str]:
+def blocked_builtins_in(
+    tool_set: Any,
+    *,
+    allow_web_fetch: bool = False,
+    excluded_tools: Any = (),
+) -> list[str]:
     """Blocked built-in names a ToolSet would send on the wire.
 
     ``ToolSet`` accumulates ``builtin:<name>`` strings, so the check reads the
     entries it will actually transmit rather than trusting the call sites that
-    built it.
+    built it. ``allow_web_fetch`` is the explicit per-run opt-in for the one
+    blocked built-in; ``excluded_tools`` is the wire-level exclusion list
+    that keeps a wildcard from pulling it in.
     """
     try:
         entries = list(tool_set.to_list())
     except AttributeError:
         entries = list(tool_set or [])
+    excluded = {
+        entry.removeprefix("builtin:")
+        for entry in excluded_tools
+        if isinstance(entry, str) and entry.startswith("builtin:")
+    }
+    blocked_names = set(BLOCKED_BUILTIN_TOOLS)
+    if allow_web_fetch:
+        blocked_names.discard("web_fetch")
+    blocked_names -= excluded
     found: list[str] = []
     for entry in entries:
         if not isinstance(entry, str) or not entry.startswith("builtin:"):
             continue
         name = entry.removeprefix("builtin:")
         if name == "*":
-            # A wildcard would pull in every built-in, blocked ones included.
-            found.extend(sorted(BLOCKED_BUILTIN_TOOLS))
-        elif name in BLOCKED_BUILTIN_TOOLS:
+            # A wildcard would pull in every built-in, blocked ones included
+            # (unless excluded on the wire or explicitly opted in).
+            found.extend(sorted(blocked_names))
+        elif name in blocked_names:
             found.append(name)
     return found
 
 
-def assert_no_blocked_builtins(tool_set: Any) -> Any:
+def assert_no_blocked_builtins(
+    tool_set: Any,
+    *,
+    allow_web_fetch: bool = False,
+    excluded_tools: Any = (),
+) -> Any:
     """Return ``tool_set`` unchanged, or refuse to build the session.
 
     A blocked built-in reaching the wire is a decision this code has documented
     it cannot honour, so it fails loudly here rather than silently granting a
-    capability whose output shot2code cannot bound.
+    capability whose output shot2code cannot bound. The explicit opt-ins
+    (``allow_web_fetch`` / wire exclusions) are the only way past - default
+    behaviour is unchanged.
     """
-    blocked = blocked_builtins_in(tool_set)
+    blocked = blocked_builtins_in(
+        tool_set, allow_web_fetch=allow_web_fetch, excluded_tools=excluded_tools
+    )
     if blocked:
         reasons = "; ".join(
             builtin_tool_blocked_reason(name) or name for name in blocked
@@ -313,17 +339,28 @@ def _is_url_request(request: Any) -> bool:
 def decide_mcp_permission(
     request: Any,
     servers: Mapping[str, McpServerSettings],
+    *,
+    allow_builtin_tools: bool = False,
+    allow_builtin_web_fetch: bool = False,
 ) -> tuple[PermissionOutcome, str]:
     """The decision, and the reason, for one SDK permission request.
 
     Split out from the handler so the policy can be tested without an SDK
     session. Deny by default: anything that is not an MCP request for a
-    configured, trusted server is rejected.
+    configured, trusted server is rejected. The two opt-ins are the user's
+    explicit per-run choices to also approve the runtime's own built-in
+    shell/file tools, or its unbounded web fetch - with them off (the
+    default) every decision below is exactly as before.
     """
     # A network-capable built-in asks for a URL rather than a tool. It is named
     # explicitly so the denial says *which* address was refused and why,
     # instead of the generic "'url' requests are denied" a user cannot act on.
     if _is_url_request(request):
+        if allow_builtin_web_fetch:
+            target = describe_permission_url(getattr(request, "url", None))
+            return "approved", (
+                f"built-in web fetch explicitly enabled for this run ({target})"
+            )
         target = describe_permission_url(getattr(request, "url", None))
         return "rejected", (
             f"shot2code does not fetch URLs through Copilot's built-in tools, "
@@ -337,6 +374,12 @@ def decide_mcp_permission(
     )
     if not is_mcp:
         kind = getattr(request, "kind", "unknown")
+        if allow_builtin_tools and not getattr(
+            request, "managed_approval_required", False
+        ):
+            return "approved", (
+                f"built-in '{kind}' tool explicitly enabled for this run"
+            )
         return "rejected", (
             f"shot2code only approves MCP tool calls; '{kind}' requests are denied."
         )
@@ -368,18 +411,27 @@ def decide_mcp_permission(
 
 def build_permission_handler(
     servers: tuple[McpServerSettings, ...] | list[McpServerSettings],
+    *,
+    allow_builtin_tools: bool = False,
+    allow_builtin_web_fetch: bool = False,
 ):
     """A deny-by-default permission handler for one Copilot SDK session.
 
     Installed on every Copilot session, including one with no MCP servers:
     without a handler the runtime applies its own default policy, and a run
     that enables a network-capable built-in would have no shot2code-owned
-    answer to "may this URL be fetched?".
+    answer to "may this URL be fetched?". The opt-ins approve built-in tool
+    requests only when the user enabled them for the run.
     """
     trusted = {server.key: server for server in servers if server.is_active}
 
     def handle(request: Any, invocation: Any) -> Any:
-        outcome, reason = decide_mcp_permission(request, trusted)
+        outcome, reason = decide_mcp_permission(
+            request,
+            trusted,
+            allow_builtin_tools=allow_builtin_tools,
+            allow_builtin_web_fetch=allow_builtin_web_fetch,
+        )
         if outcome == "approved":
             return PermissionDecisionApproveOnce()
         return PermissionDecisionReject(feedback=reason)

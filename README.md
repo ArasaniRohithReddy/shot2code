@@ -667,9 +667,11 @@ are TypeScript (`@opencode/sdk` embeds a host in-process; `@opencode/client`
 is a generated HTTP client), and the Python backend uses that same HTTP API
 against the service on this machine: shot2code discovers the registered
 service the way the JS client's `Service` API does (or honours
-`OPENCODE_BASE_URL` / `OPENCODE_PASSWORD`), and offers the curated
-vision-capable models the running service still lists under its `opencode`
-provider. That includes OpenCode's free-tier pool, which OpenCode lists as
+`OPENCODE_BASE_URL` / `OPENCODE_PASSWORD`), and offers the vision-capable
+models it discovers live under the service's `opencode` provider — no
+maintained model list: a model OpenCode retires or starts charging for
+drops out of the picker on its own. That includes OpenCode's free-tier
+pool, which OpenCode lists as
 free **for a limited time** — some models carry daily request limits and
 regional restrictions, and the terms can change; check
 [opencode.ai/docs/zen](https://opencode.ai/docs/zen/) rather than treating it
@@ -677,14 +679,20 @@ as permanently free. Note that during their free periods some OpenCode
 models collect data to improve the model — see OpenCode's own privacy notes
 before sending sensitive screenshots.
 
-Runs through OpenCode are deliberately tool-less: the session is created in a
-throwaway directory with OpenCode's dangerous tools denied by name (shell,
-file edits, web fetch/search), the model replies with
-the complete page as text, and shot2code extracts and previews it like any
-other provider's text answer. So OpenCode variants do not get shot2code's
-file/image/search tools, MCP tools, or multi-file project output yet (a
-plugin tool bridge is the planned follow-up), and video input is not offered
-for them.
+Runs through OpenCode use the same canonical shot2code tools as every other
+provider — `create_file`/`edit_file`, web search and bounded page reading,
+free-image search, icon search, screenshot preview, and image
+generation/editing when configured — bridged into the session through a
+generated OpenCode plugin, with the same per-tool settings gating (e.g. web
+search still needs its provider configured; free-image search is keyless).
+OpenCode's own built-in shell/file/web tools stay denied by default, as
+Copilot's do; two explicit Settings switches ("Allow agent built-in shell &
+file tools" and "Allow built-in web page fetching (unbounded)", under
+Copilot web research) lift those denies per run for both runtimes, with the
+risks spelled out next to the switches. If the plugin ever fails to load,
+the session falls back to replying with the complete page as text. Video
+input is not offered for OpenCode models yet, and MCP tools are not bridged
+into OpenCode sessions.
 
 ### GitHub Copilot SDK BYOK
 

@@ -289,6 +289,8 @@ class CopilotProviderSession(ProviderSession):
         reasoning_effort: Optional[CopilotSdkReasoningEffort] = None,
         allow_reasoning_effort: bool = True,
         allow_web_search: bool = False,
+        allow_builtin_tools: bool = False,
+        allow_builtin_web_fetch: bool = False,
         skill_directories: Optional[List[str]] = None,
     ):
         self._client = client
@@ -311,6 +313,11 @@ class CopilotProviderSession(ProviderSession):
         # template.
         self._allow_reasoning_effort = allow_reasoning_effort
         self._allow_web_search = allow_web_search
+        # Explicit per-run opt-ins for the runtime's own built-in tools
+        # (shell/file tools, and unbounded web_fetch). Default off: shot2code's
+        # canonical tools remain the bounded, previewed path.
+        self._allow_builtin_tools = allow_builtin_tools
+        self._allow_builtin_web_fetch = allow_builtin_web_fetch
         self._skill_directories = list(skill_directories or [])
 
         self._system_prompt = _extract_system_prompt(prompt_messages)
@@ -396,7 +403,21 @@ class CopilotProviderSession(ProviderSession):
             data, "tool_name", None
         )
         is_web_search = tool_name == "web_search" and self._allow_web_search
-        if not server_name and not is_web_search:
+        # Runtime built-ins the user explicitly opted into are surfaced the
+        # same way (labelled by origin); without the opt-in they cannot be
+        # in the session, so anything else unnamed stays hidden as before.
+        is_builtin = (
+            not server_name
+            and bool(tool_name)
+            and (self._allow_builtin_tools or self._allow_builtin_web_fetch)
+            and not is_web_search
+            # Canonical tools also emit execution events (they run through
+            # handlers the engine reports); surfacing them here too would
+            # double every create_file/screenshot_preview in the feed.
+            and tool_name
+            not in {definition.name for definition in self._tool_definitions}
+        )
+        if not server_name and not is_web_search and not is_builtin:
             return
         tool_call_id = getattr(data, "tool_call_id", None) or (
             f"external_{uuid.uuid4().hex[:12]}"
@@ -405,6 +426,8 @@ class CopilotProviderSession(ProviderSession):
         display_name = (
             "Copilot · Web search"
             if is_web_search
+            else f"Copilot · {tool_name}"
+            if is_builtin
             else mcp_tool_display_name(str(server_name), str(tool_name))
         )
         external = _ExternalToolCall(
@@ -535,6 +558,9 @@ class CopilotProviderSession(ProviderSession):
             "skip_custom_instructions": True,
             "enable_config_discovery": False,
         }
+        excluded_tools = self._excluded_tools()
+        if excluded_tools:
+            kwargs["excluded_tools"] = excluded_tools
         if self._mcp_servers:
             kwargs["mcp_servers"] = self._mcp_servers
             # MCP OAuth tokens belong to the person at the keyboard, not to
@@ -562,24 +588,43 @@ class CopilotProviderSession(ProviderSession):
         self._session = await self._client.create_session(**kwargs)
         return self._session
 
-    def _available_tools(self) -> "copilot.ToolSet":
-        """Only shot2code's own tools, plus MCP when trusted servers exist.
+    def _excluded_tools(self) -> List[str]:
+        """Wire exclusions that keep a built-in wildcard honest.
 
-        Built-ins are added one at a time and never by a loop over settings:
-        ``web_search`` because the user asked for it and its results are at
-        least visible in the activity feed, ``skill`` because it is in the
-        SDK's own isolated set. ``web_fetch`` is deliberately absent - see
-        ``BLOCKED_BUILTIN_TOOLS`` for the evidence - and the assertion below
-        makes that a property of the returned set rather than of this reading.
+        With built-in tools opted in but web fetch not, the wildcard is
+        paired with an explicit ``builtin:web_fetch`` exclusion so the
+        unbounded fetch stays out (see ``BLOCKED_BUILTIN_TOOLS``).
+        """
+        if self._allow_builtin_tools and not self._allow_builtin_web_fetch:
+            return ["builtin:web_fetch"]
+        return []
+
+    def _available_tools(self) -> "copilot.ToolSet":
+        """Shot2code's own tools, plus only the built-ins explicitly opted in.
+
+        Default: custom tools only (plus MCP when trusted servers exist).
+        ``web_search``/``skill`` are added one at a time for the reasons in
+        the original design. The runtime's shell/file built-ins join only
+        behind ``allow_builtin_tools`` (via wildcard + the web_fetch
+        exclusion above), and unbounded ``web_fetch`` only behind its own
+        separate opt-in - one capability never implies the other.
         """
         tool_set = copilot.ToolSet().add_custom("*")
         if self._allow_web_search:
             tool_set = tool_set.add_builtin("web_search")
         if self._skill_directories:
             tool_set = tool_set.add_builtin("skill")
+        if self._allow_builtin_tools:
+            tool_set = tool_set.add_builtin("*")
+        elif self._allow_builtin_web_fetch:
+            tool_set = tool_set.add_builtin("web_fetch")
         if self._mcp_servers:
             tool_set = tool_set.add_mcp("*")
-        return assert_no_blocked_builtins(tool_set)
+        return assert_no_blocked_builtins(
+            tool_set,
+            allow_web_fetch=self._allow_builtin_web_fetch,
+            excluded_tools=self._excluded_tools(),
+        )
 
     async def _run_send(self) -> str:
         session = await self._ensure_session()

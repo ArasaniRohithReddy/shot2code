@@ -73,6 +73,30 @@ describe("the web_fetch disclosure", () => {
   });
 });
 
+describe("the built-in opt-ins", () => {
+  it("offers agent built-in shell/file tools as its own switch", () => {
+    expect(SETTINGS_SOURCE).toContain('id="agent-builtin-tools"');
+    expect(SETTINGS_SOURCE).toContain(
+      'aria-label="Allow agent built-in shell and file tools"'
+    );
+    expect(SETTINGS_SOURCE).toContain("agentBuiltinToolsEnabled");
+  });
+
+  it("offers unbounded built-in web fetching as a separate switch", () => {
+    expect(SETTINGS_SOURCE).toContain('id="agent-builtin-web-fetch"');
+    expect(SETTINGS_SOURCE).toContain(
+      'aria-label="Allow built-in web page fetching"'
+    );
+    expect(SETTINGS_SOURCE).toContain("agentBuiltinWebFetchEnabled");
+  });
+
+  it("keeps the disclosure honest about the opt-in", () => {
+    const text = blockFor("copilot-web-fetch-unavailable");
+    expect(text).toContain("blocked by default");
+    expect(text).toContain("explicitly enable");
+  });
+});
+
 describe("the two search paths stay separate", () => {
   it("keeps one switch for Copilot's built-in search", () => {
     expect(SETTINGS_SOURCE).toContain('id="copilot-web-search"');

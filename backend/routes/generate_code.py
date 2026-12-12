@@ -446,6 +446,8 @@ class ExtractedParams:
     file_state: Dict[str, str] | None
     option_codes: List[str]
     copilot_web_search_enabled: bool = False
+    builtin_agent_tools_enabled: bool = False
+    builtin_web_fetch_enabled: bool = False
     copilot_use_logged_in_user: bool = True
     should_extract_assets: bool = True
     asset_base_url: str = ""
@@ -633,6 +635,15 @@ class ParameterExtractionStage:
         copilot_web_search_enabled = bool(
             params.get("copilotWebSearchEnabled", False)
         )
+        # Explicit per-run opt-ins for runtime built-in tools (both agent
+        # runtimes). Default off: canonical shot2code tools are the bounded
+        # path; these lift the denies/blocks only when the user enabled them.
+        builtin_agent_tools_enabled = bool(
+            params.get("agentBuiltinToolsEnabled", False)
+        )
+        builtin_web_fetch_enabled = bool(
+            params.get("agentBuiltinWebFetchEnabled", False)
+        )
         copilot_use_logged_in_user = bool(
             params.get("copilotUseLoggedInUser", True)
         )
@@ -704,6 +715,8 @@ class ParameterExtractionStage:
             input_mode=validated_input_mode,
             should_generate_images=should_generate_images,
             copilot_web_search_enabled=copilot_web_search_enabled,
+            builtin_agent_tools_enabled=builtin_agent_tools_enabled,
+            builtin_web_fetch_enabled=builtin_web_fetch_enabled,
             copilot_use_logged_in_user=copilot_use_logged_in_user,
             should_extract_assets=should_extract_assets,
             openai_api_key=openai_api_key,
@@ -1040,6 +1053,8 @@ class AgenticGenerationStage:
         asset_base_url: str,
         option_codes: List[str] | None,
         copilot_web_search_enabled: bool = False,
+        builtin_agent_tools_enabled: bool = False,
+        builtin_web_fetch_enabled: bool = False,
         should_extract_assets: bool = True,
         generation_id: str | None = None,
         stack: str | None = None,
@@ -1068,6 +1083,8 @@ class AgenticGenerationStage:
         self.image_settings = image_settings
         self.should_generate_images = should_generate_images
         self.copilot_web_search_enabled = copilot_web_search_enabled
+        self.builtin_agent_tools_enabled = builtin_agent_tools_enabled
+        self.builtin_web_fetch_enabled = builtin_web_fetch_enabled
         self.should_extract_assets = should_extract_assets
         self.file_state = file_state
         self.asset_base_url = asset_base_url
@@ -1211,6 +1228,8 @@ class AgenticGenerationStage:
                 recorder=recorder,
                 integrations=self.integrations,
                 copilot_web_search_enabled=self.copilot_web_search_enabled,
+                builtin_agent_tools_enabled=self.builtin_agent_tools_enabled,
+                builtin_web_fetch_enabled=self.builtin_web_fetch_enabled,
                 web_search=self.web_search,
                 free_image_search=self.free_image_search,
                 icon_search=self.icon_search,
@@ -1468,6 +1487,12 @@ class CodeGenerationMiddleware(Middleware):
                 should_generate_images=context.extracted_params.should_generate_images,
                 copilot_web_search_enabled=(
                     context.extracted_params.copilot_web_search_enabled
+                ),
+                builtin_agent_tools_enabled=(
+                    context.extracted_params.builtin_agent_tools_enabled
+                ),
+                builtin_web_fetch_enabled=(
+                    context.extracted_params.builtin_web_fetch_enabled
                 ),
                 should_extract_assets=context.extracted_params.should_extract_assets,
                 file_state=context.extracted_params.file_state,

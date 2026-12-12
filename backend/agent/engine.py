@@ -71,6 +71,8 @@ class AgentEngine:
         replicate_api_key: Optional[str],
         should_generate_images: bool,
         copilot_web_search_enabled: bool = False,
+        builtin_agent_tools_enabled: bool = False,
+        builtin_web_fetch_enabled: bool = False,
         should_extract_assets: bool = True,
         asset_base_url: str = "",
         initial_file_state: Optional[Dict[str, str]] = None,
@@ -101,6 +103,9 @@ class AgentEngine:
         self.image_settings = image_settings
         self.should_generate_images = should_generate_images
         self.copilot_web_search_enabled = copilot_web_search_enabled
+        self.builtin_agent_tools_enabled = builtin_agent_tools_enabled
+        self.builtin_web_fetch_enabled = builtin_web_fetch_enabled
+        self.asset_base_url = asset_base_url
         self.should_extract_assets = should_extract_assets
 
         self.file_state = AgentFileState()
@@ -458,6 +463,9 @@ class AgentEngine:
             recorder=self.recorder,
             integrations=self.integrations,
             copilot_web_search_enabled=self.copilot_web_search_enabled,
+            builtin_agent_tools_enabled=self.builtin_agent_tools_enabled,
+            builtin_web_fetch_enabled=self.builtin_web_fetch_enabled,
+            backend_base_url=self.asset_base_url or None,
             web_search=self.web_search_settings,
             free_image_search=self.free_image_settings,
             icon_search=self.icon_search_settings,

@@ -99,6 +99,9 @@ def create_provider_session(
     canonical_tools_override: Optional[list[CanonicalToolDefinition]] = None,
     copilot_skills_enabled: bool = True,
     opencode_model_id: Optional[str] = None,
+    backend_base_url: Optional[str] = None,
+    builtin_agent_tools_enabled: bool = False,
+    builtin_web_fetch_enabled: bool = False,
     web_search: Optional[WebSearchSettings] = None,
     image_settings: Optional[ImageGenerationSettings] = None,
     free_image_search: Optional[FreeImageSearchSettings] = None,
@@ -174,6 +177,8 @@ def create_provider_session(
             recorder=recorder,
             wire_model=byok_wire_model,
             copilot_web_search_enabled=use_copilot_builtin_search,
+            builtin_agent_tools_enabled=builtin_agent_tools_enabled,
+            builtin_web_fetch_enabled=builtin_web_fetch_enabled,
             skill_directories=skill_directories,
         )
 
@@ -192,6 +197,10 @@ def create_provider_session(
             model_id=opencode_model_id,
             prompt_messages=prompt_messages,
             recorder=recorder,
+            tools=canonical_tools,
+            backend_base_url=backend_base_url,
+            builtin_tools_enabled=builtin_agent_tools_enabled,
+            builtin_web_fetch_enabled=builtin_web_fetch_enabled,
         )
 
     provider = provider_for_model(model)
@@ -279,8 +288,14 @@ def create_provider_session(
             # handler the runtime applies its own default policy, and a
             # network-capable built-in would then have no shot2code-owned
             # answer to "may this URL be fetched?".
-            permission_handler=build_permission_handler(settings.active_mcp_servers),
+            permission_handler=build_permission_handler(
+                settings.active_mcp_servers,
+                allow_builtin_tools=builtin_agent_tools_enabled,
+                allow_builtin_web_fetch=builtin_web_fetch_enabled,
+            ),
             allow_web_search=use_copilot_builtin_search,
+            allow_builtin_tools=builtin_agent_tools_enabled,
+            allow_builtin_web_fetch=builtin_web_fetch_enabled,
             skill_directories=skill_directories,
         )
 
@@ -296,6 +311,8 @@ def _create_byok_session(
     recorder: Optional[AgentRunRecorder],
     wire_model: Optional[str] = None,
     copilot_web_search_enabled: bool = False,
+    builtin_agent_tools_enabled: bool = False,
+    builtin_web_fetch_enabled: bool = False,
     skill_directories: Optional[list[str]] = None,
 ) -> ProviderSession:
     """Run one explicitly selected BYOK identity through the Copilot SDK.
@@ -334,7 +351,13 @@ def _create_byok_session(
         mcp_servers=mcp_servers,
         # Same reason as the subscription path: the deny-by-default handler is
         # what makes "shot2code does not fetch URLs" true rather than assumed.
-        permission_handler=build_permission_handler(settings.active_mcp_servers),
+        permission_handler=build_permission_handler(
+            settings.active_mcp_servers,
+            allow_builtin_tools=builtin_agent_tools_enabled,
+            allow_builtin_web_fetch=builtin_web_fetch_enabled,
+        ),
+        allow_builtin_tools=builtin_agent_tools_enabled,
+        allow_builtin_web_fetch=builtin_web_fetch_enabled,
         provider_config=provider_config,
         model_api_name=base_model_api_name(model),
         reasoning_effort=(

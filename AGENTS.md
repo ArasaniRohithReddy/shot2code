@@ -168,28 +168,50 @@ cites https://opencode.ai/docs/zen/; never "free" unqualified. Some free
 models collect data during their free period (OpenCode's privacy notes), so
 docs must not present them as a private default.
 
-`agent/providers/opencode.py` runs a *tool-less* session: a throwaway temp
-location, and session permissions that deny the dangerous actions by name
-(`shell`, `edit`, `webfetch`, `websearch`, `external_directory`, `subagent`,
-`question`). **Never** use a blanket `{"action": "*", "effect": "deny"}`:
-verified live against V2.4.4, it makes every generation fail within a
-second with a spurious `provider.free-limit` 429 while the CLI and targeted
-denies on the same models/accounts succeed — the agent path only works with
-the agent's own baseline rules plus targeted denies. Shot2code's flattened
-prompt (system block + user text + image data-URL files, video sampled to
-frames, attachments capped at five) plus a runtime note that overrides tool
-instructions and asks for the complete HTML document as text. Text/reasoning
-deltas stream from the filtered SSE feed best-effort; the authoritative
-reply and failure (`provider.free-limit` 429 included, classified through
-`provider_errors`) come from `GET /api/session/:id/message` after the wait
-endpoint. The engine finalizes tool-less turns via `extract_html_content`,
-so initial generation and full-file refinements work; canonical tools,
-MCP, image generation and multi-file stacks do **not** reach OpenCode
-variants in this phase, and video is not offered
-(`supports_video=False`). Do not silently widen this: giving OpenCode
-shot2code's tools means a V2 plugin (`ctx.tool.transform`) whose executors
-park on shot2code-owned futures like the Copilot bridge — that is a
-separate, deliberately-reviewed change, not a prompt tweak.
+`agent/providers/opencode.py` bridges shot2code's canonical tools into a
+throwaway temp-location session: a generated V2 plugin
+(`ctx.tool.transform`, `codemode: false`, written to
+`.opencode/plugins/shot2code-tools/index.ts` in the location) registers the
+factory's canonical definitions, and each call parks on an HTTP bridge
+future (`routes/opencode_bridge.py`, per-session token, registered in
+`opencode_bridge.py` alongside the provider) until the engine executes it —
+the Copilot parked-future pattern over HTTP. Session permissions deny the
+dangerous built-in actions by name (`shell`, `edit`, `webfetch`,
+`websearch`, `external_directory`, `subagent`, `question`). **Never** use a
+blanket `{"action": "*", "effect": "deny"}`: verified live against V2.4.4,
+it makes every generation fail within a second with a spurious
+`provider.free-limit` 429 while the CLI and targeted denies on the same
+models/accounts succeed. Shot2code's flattened prompt (system block + user
+text + image data-URL files, video sampled to frames, attachments capped at
+five) carries a runtime note matching the mode: bridged tools → use them;
+plugin unverified → text-only complete-HTML reply (the fallback, since the
+plugin list endpoint lags session creation and must not gate the prompt —
+verified live that tools are present by the first model step even when the
+list is still empty). Text/reasoning deltas and the authoritative finish
+come from the filtered SSE feed plus a message poller; failures
+(`provider.free-limit` included) are classified through `provider_errors`,
+which also owns the hedged OpenCode quota wording (the provider carries
+only the upstream message — composing in both places nested the text).
+OpenCode's own tool executions surface as external feed events, with
+bridged canonical names skipped (the engine already reports those). MCP is
+not bridged into OpenCode sessions, and video is not offered
+(`supports_video=False`).
+
+**Built-in opt-ins (both agent runtimes).** Settings →
+`agentBuiltinToolsEnabled` / `agentBuiltinWebFetchEnabled` (default off)
+lift the denies/blocks per run: OpenCode session permissions drop the
+named denies; Copilot's `ToolSet` gains `builtin:*` (paired with a
+`builtin:web_fetch` wire exclusion unless fetch is also opted in, and the
+route is naturally gated by `assert_no_blocked_builtins(allow_web_fetch=…,
+excluded_tools=…)`) and its permission handler approves built-in requests.
+The defaults and every test that locks them are unchanged — one capability
+never implies the other, canonical search still supersedes built-in search,
+and `web_fetch` stays blocked unless its own switch is on. The opt-ins
+exist because the maintainer asked for full capability parity; the Settings
+copy carries the risks (shell runs on the user's machine; built-in edits
+bypass preview/history; unbounded fetch cannot be bounded, labelled or
+budgeted — see `BLOCKED_BUILTIN_TOOLS`). Do not flip these defaults on
+without revisiting that rationale.
 
 ## Provider-neutral web search
 

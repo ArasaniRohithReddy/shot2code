@@ -35,8 +35,8 @@ configure_uploaded_asset_routes(app)
 DEFERRED_ROUTE_GROUPS = (
     (
         "generation",
-        ("routes.generate_code", "routes.ai_review"),
-        ("/generate-code", "/api/review/ai"),
+        ("routes.generate_code", "routes.ai_review", "routes.opencode_bridge"),
+        ("/generate-code", "/api/review/ai", "/api/opencode-bridge"),
     ),
     (
         "project tools",

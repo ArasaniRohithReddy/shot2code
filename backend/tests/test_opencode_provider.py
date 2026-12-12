@@ -18,11 +18,14 @@ import pytest
 import opencode_client
 from agent.providers import opencode as opencode_provider_module
 from agent.providers.factory import create_provider_session
+from agent.providers.base import ExecutedToolCall
 from agent.providers.opencode import (
     OpencodeProviderSession,
     _assistant_text_and_error,
     build_opencode_prompt,
+    render_opencode_plugin,
 )
+from agent.tools import CanonicalToolDefinition, ToolCall, ToolExecutionResult
 from integrations.config import parse_opencode_selection_id
 from llm import Llm
 from model_catalog import (
@@ -658,6 +661,228 @@ class TestGenerationSelectionCounts:
             and "no local OpenCode service configured" in notice
             for notice in selection.notices
         )
+
+
+class TestBuiltinOptIns:
+    def test_permissions_deny_dangerous_tools_by_default(self) -> None:
+        session = OpencodeProviderSession(
+            model_id="muse-ember-1.1-free", prompt_messages=[]
+        )
+        actions = {rule["action"] for rule in session._permissions()}
+        assert {"shell", "edit", "webfetch", "websearch"} <= actions
+        assert "*" not in actions
+
+    def test_opt_ins_lift_only_their_own_denies(self) -> None:
+        session = OpencodeProviderSession(
+            model_id="muse-ember-1.1-free",
+            prompt_messages=[],
+            builtin_tools_enabled=True,
+        )
+        actions = {rule["action"] for rule in session._permissions()}
+        assert "shell" not in actions and "edit" not in actions
+        # Web fetch is a separate opt-in and stays denied here.
+        assert "webfetch" in actions and "websearch" in actions
+
+        fetch_session = OpencodeProviderSession(
+            model_id="muse-ember-1.1-free",
+            prompt_messages=[],
+            builtin_tools_enabled=True,
+            builtin_web_fetch_enabled=True,
+        )
+        fetch_actions = {rule["action"] for rule in fetch_session._permissions()}
+        assert "webfetch" not in fetch_actions
+        # Questioning the user mid-run can only hang a headless generation.
+        assert "question" in fetch_actions
+
+
+class TestPluginBridge:
+    def test_rendered_plugin_registers_canonical_tools(self) -> None:
+        source = render_opencode_plugin(
+            [
+                CanonicalToolDefinition(
+                    name="create_file",
+                    description="Create it.",
+                    parameters={"type": "object", "properties": {}},
+                )
+            ],
+            "http://127.0.0.1:7001",
+            "tok123",
+        )
+        assert '"name": "create_file"' in source
+        assert "http://127.0.0.1:7001" in source
+        assert "tok123" in source
+        assert "shot2code-tools" in source
+        assert "codemode: false" in source
+
+    async def test_bridged_tool_call_round_trips_through_the_engine(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    ) -> None:
+        import asyncio
+
+        state: dict[str, Any] = {"tool_done": False, "prompt_body": None}
+        calls: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            path = request.url.path
+            if request.method == "POST" and path == "/api/session":
+                return httpx.Response(200, json={"data": {"id": "ses_bridge"}})
+            if request.method == "GET" and path == "/api/plugin":
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "id": "shot2code-tools",
+                                "state": {"status": "active"},
+                            }
+                        ]
+                    },
+                )
+            if request.method == "POST" and path.endswith("/prompt"):
+                state["prompt_body"] = json.loads(request.content)
+                return httpx.Response(200, json={"data": {"id": "msg_1"}})
+            if request.method == "GET" and path.endswith("/message"):
+                if not state["tool_done"]:
+                    return httpx.Response(
+                        200, json={"data": [{"type": "user", "text": "build"}]}
+                    )
+                return httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "type": "assistant",
+                                "finish": "stop",
+                                "content": [{"type": "text", "text": "created"}],
+                            }
+                        ]
+                    },
+                )
+            if request.method == "GET" and path == "/api/session/ses_bridge":
+                return httpx.Response(200, json={"data": {"cost": 0}})
+            if request.method == "DELETE":
+                return httpx.Response(204)
+            return httpx.Response(404, json={"message": "no fixture"})
+
+        transport = httpx.MockTransport(handler)
+
+        def make_client(endpoint: Any, *, timeout: float = 900.0) -> httpx.AsyncClient:
+            return httpx.AsyncClient(
+                base_url=endpoint.base_url,
+                headers=endpoint.headers(),
+                transport=transport,
+                timeout=timeout,
+            )
+
+        monkeypatch.setattr(opencode_provider_module, "make_client", make_client)
+        monkeypatch.setattr(opencode_provider_module, "stream_events", _no_events)
+
+        session = OpencodeProviderSession(
+            model_id="muse-ember-1.1-free",
+            prompt_messages=[
+                {"role": "system", "content": "SYS"},
+                {"role": "user", "content": "build it"},
+            ],
+            endpoint=FAKE_ENDPOINT,
+            location_dir=str(tmp_path),
+            tools=[
+                CanonicalToolDefinition(
+                    name="create_file",
+                    description="Create the file.",
+                    parameters={"type": "object", "properties": {}},
+                )
+            ],
+            backend_base_url="http://127.0.0.1:7001",
+        )
+        events: list[Any] = []
+
+        async def on_event(event: Any) -> None:
+            events.append(event)
+
+        bridge_task = asyncio.create_task(
+            session.bridge_tool_call(
+                "call-1", "create_file", {"content": "<html>hi</html>"}
+            )
+        )
+        turn = await session.stream_turn(on_event)
+        assert [(c.id, c.name) for c in turn.tool_calls] == [
+            ("call-1", "create_file")
+        ]
+        assert turn.tool_calls[0].arguments == {"content": "<html>hi</html>"}
+        # Plugin was written into the session location before prompting.
+        plugin_file = (
+            tmp_path / ".opencode" / "plugins" / "shot2code-tools" / "index.ts"
+        )
+        assert plugin_file.is_file()
+        assert "create_file" in plugin_file.read_text(encoding="utf-8")
+        assert "shot2code's own" in state["prompt_body"]["text"]
+
+        await session.append_tool_results(
+            turn,
+            [
+                ExecutedToolCall(
+                    tool_call=turn.tool_calls[0],
+                    result=ToolExecutionResult(
+                        ok=True,
+                        result={"path": "index.html"},
+                        summary={"ok": True},
+                    ),
+                )
+            ],
+        )
+        payload = await asyncio.wait_for(bridge_task, timeout=5)
+        assert "index.html" in payload["text"]
+
+        state["tool_done"] = True
+        final_turn = await asyncio.wait_for(
+            session.stream_turn(on_event), timeout=15
+        )
+        assert final_turn.tool_calls == []
+        assert final_turn.assistant_text == "created"
+        await session.close()
+
+
+class TestExternalToolSurfacing:
+    async def test_builtin_tool_events_surface_canonical_ones_do_not(self) -> None:
+        session = OpencodeProviderSession(
+            model_id="muse-ember-1.1-free",
+            prompt_messages=[],
+            tools=[
+                CanonicalToolDefinition(
+                    name="create_file",
+                    description="Create.",
+                    parameters={"type": "object", "properties": {}},
+                )
+            ],
+        )
+        # Bridged canonical tool: reported by the engine via the bridge, not here.
+        await session._on_tool_input_started({"id": "c1", "name": "create_file"})
+        assert session._queue.empty()
+
+        # Built-in shell: surfaced as an external tool for the activity feed.
+        await session._on_tool_input_started({"id": "b1", "name": "shell"})
+        tag, event = session._queue.get_nowait()
+        assert tag == "external"
+        assert event.type == "external_tool_start"
+        assert event.tool_display_name == "OpenCode · shell"
+
+        await session._on_tool_finished(
+            {
+                "id": "b1",
+                "content": [{"type": "text", "text": "MAQH-3833\r\n"}],
+            },
+            ok=True,
+        )
+        tag, event = session._queue.get_nowait()
+        assert tag == "external"
+        assert event.type == "external_tool_result"
+        assert event.tool_ok is True
+        assert "MAQH-3833" in event.text
+
+        # A finish for a canonical (non-external) call is ignored.
+        await session._on_tool_finished({"id": "c1", "content": []}, ok=True)
+        assert session._queue.empty()
 
 
 class TestMessageParsing:

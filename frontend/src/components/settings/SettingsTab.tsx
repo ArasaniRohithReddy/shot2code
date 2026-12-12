@@ -1074,15 +1074,70 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
               />
             </div>
 
-            {/* The runtime-owned built-in stays blocked. The canonical page
-                reader above is the safe replacement because shot2code sees and
-                bounds its result before a model does. */}
+            <div className="mt-4 flex items-start justify-between gap-4 border-t border-gray-100 pt-4 dark:border-zinc-700">
+              <div>
+                <p className="text-sm text-gray-700 dark:text-zinc-300">
+                  Allow agent built-in shell &amp; file tools
+                </p>
+                <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-500 dark:text-zinc-400">
+                  Lets Copilot and OpenCode variants also use their runtimes&apos;
+                  own shell and file-edit tools, on top of shot2code&apos;s
+                  canonical tools. Shell runs commands on this machine, and
+                  built-in file edits happen on disk outside shot2code&apos;s
+                  preview and history — prefer create_file/edit_file for
+                  previewed results. OpenCode edits stay in its throwaway
+                  session folder.
+                </p>
+              </div>
+              <Switch
+                id="agent-builtin-tools"
+                checked={settings.agentBuiltinToolsEnabled ?? false}
+                onCheckedChange={(checked) =>
+                  setSettings((current) => ({
+                    ...current,
+                    agentBuiltinToolsEnabled: checked,
+                  }))
+                }
+                aria-label="Allow agent built-in shell and file tools"
+              />
+            </div>
+
+            <div className="mt-4 flex items-start justify-between gap-4">
+              <div>
+                <p className="text-sm text-gray-700 dark:text-zinc-300">
+                  Allow built-in web page fetching (unbounded)
+                </p>
+                <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-500 dark:text-zinc-400">
+                  Lets Copilot (<code className="font-mono">web_fetch</code>)
+                  and OpenCode (<code className="font-mono">webfetch</code>)
+                  fetch whole pages straight into the model&apos;s context:
+                  no size cap, no untrusted-content label, no per-run budget,
+                  and any host the runtime can reach. Denied by default —
+                  shot2code&apos;s bounded page reading below is the safe path.
+                </p>
+              </div>
+              <Switch
+                id="agent-builtin-web-fetch"
+                checked={settings.agentBuiltinWebFetchEnabled ?? false}
+                onCheckedChange={(checked) =>
+                  setSettings((current) => ({
+                    ...current,
+                    agentBuiltinWebFetchEnabled: checked,
+                  }))
+                }
+                aria-label="Allow built-in web page fetching"
+              />
+            </div>
+
+            {/* The runtime-owned built-in stays blocked by default. The
+                canonical page reader above is the safe replacement because
+                shot2code sees and bounds its result before a model does. */}
             <div
               data-testid="copilot-web-fetch-unavailable"
               className="mt-4 border-t border-gray-100 pt-4 dark:border-zinc-700"
             >
               <p className="text-sm text-gray-700 dark:text-zinc-300">
-                Copilot&apos;s built-in page fetching stays blocked
+                Copilot&apos;s built-in page fetching stays blocked by default
               </p>
               <p className="mt-1 max-w-2xl text-xs leading-5 text-gray-500 dark:text-zinc-400">
                 Copilot's runtime also has a built-in{" "}
@@ -1102,7 +1157,8 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
                 address and redirects, strips active HTML, caps bytes and text,
                 labels the result untrusted and counts it against separate
                 per-turn and per-generation budgets. Any URL the Copilot
-                runtime asks to open through its built-in remains denied.
+                runtime asks to open through its built-in remains denied
+                unless you explicitly enable the unbounded switch above.
               </p>
             </div>
           </div>
