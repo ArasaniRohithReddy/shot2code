@@ -28,11 +28,13 @@ from llm import Llm
 from model_catalog import (
     OPENCODE_FREE_MODELS_NOTE,
     LiveOpencodeModel,
+    ModelRunSpec,
     ProviderCredentials,
     build_catalog,
     filter_run_specs,
     parse_model_selections,
 )
+from routes.generate_code import ModelSelectionStage
 from opencode_client import (
     OpencodeEndpoint,
     OpencodeGenerationError,
@@ -567,6 +569,74 @@ class TestProviderTurn:
         with pytest.raises(OpencodeUnavailableError) as raised:
             await session.stream_turn(on_event)
         assert "OPENCODE_BASE_URL" in str(raised.value)
+
+
+class TestGenerationSelectionCounts:
+    """One pick must run one variant; no pick runs the automatic lineup.
+
+    Regression: the generation-side catalog used to be built without the
+    OpenCode fields, so a single explicit OpenCode pick filtered out and
+    the stage silently fell back to four automatic variants.
+    """
+
+    def _stage(self) -> ModelSelectionStage:
+        from unittest.mock import AsyncMock
+
+        return ModelSelectionStage(AsyncMock())
+
+    _OPENCODE_FIELDS: dict[str, Any] = {
+        "opencode_available": True,
+        "opencode_version": "2.4.4",
+        "opencode_models": (
+            LiveOpencodeModel(id="muse-ember-1.1-free", name="Muse Ember 1.1 Free"),
+        ),
+    }
+
+    async def test_single_opencode_pick_runs_exactly_one_variant(self) -> None:
+        selection = await self._stage().select_models(
+            generation_type="create",
+            input_mode="image",
+            openai_api_key="key",
+            anthropic_api_key="key",
+            gemini_api_key="key",
+            selected_specs=[ModelRunSpec.opencode("muse-ember-1.1-free")],
+            **self._OPENCODE_FIELDS,
+        )
+        assert [spec.selection_id for spec in selection.specs] == [
+            "opencode/muse-ember-1.1-free"
+        ]
+        assert selection.specs[0].is_opencode is True
+
+    async def test_no_pick_runs_four_automatic_variants(self) -> None:
+        selection = await self._stage().select_models(
+            generation_type="create",
+            input_mode="image",
+            openai_api_key="key",
+            anthropic_api_key="key",
+            gemini_api_key="key",
+            **self._OPENCODE_FIELDS,
+        )
+        assert len(selection.specs) == 4
+        assert all(not spec.is_opencode for spec in selection.specs)
+
+    async def test_pick_without_service_falls_back_and_says_so(self) -> None:
+        selection = await self._stage().select_models(
+            generation_type="create",
+            input_mode="image",
+            openai_api_key="key",
+            anthropic_api_key="key",
+            gemini_api_key="key",
+            selected_specs=[ModelRunSpec.opencode("muse-ember-1.1-free")],
+        )
+        assert len(selection.specs) == 4
+        assert "Fell back to automatic model selection." in selection.notices
+        # The skipped pick is named in the notice (the auto path reports
+        # dropped ids there, not in ModelSelection.dropped).
+        assert any(
+            "opencode/muse-ember-1.1-free" in notice
+            and "no local OpenCode service configured" in notice
+            for notice in selection.notices
+        )
 
 
 class TestMessageParsing:

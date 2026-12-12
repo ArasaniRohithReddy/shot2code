@@ -59,6 +59,7 @@ from llm import (
     provider_for_model,
 )
 from model_catalog import (
+    LiveOpencodeModel,
     ModelCatalog,
     ModelRunSpec,
     ProviderCredentials,
@@ -108,6 +109,7 @@ from uploaded_assets import (
 )
 from agent.runner import Agent
 from copilot_auth import get_copilot_snapshot
+from opencode_client import get_opencode_snapshot, is_offerable_free_vision_model
 from fs_logging.agent_runs import AgentRunRecorder
 from routes.model_choice_sets import (
     ALL_KEYS_MODELS_DEFAULT,
@@ -743,6 +745,30 @@ class ParameterExtractionStage:
         return None
 
 
+async def _opencode_catalog_fields() -> tuple[
+    bool, str | None, tuple[LiveOpencodeModel, ...]
+]:
+    """Live local-service fields for a generation catalog.
+
+    Same conversion as the picker route: whatever the running service
+    lists in its free pool right now (guardrail-filtered), nothing cached
+    by hand. Without this, an explicit OpenCode pick filters out as
+    "not configured" here even though the picker offered it - the catalog
+    that *offers* a model and the catalog that *validates* a pick must be
+    built from the same snapshot.
+    """
+    snapshot = await get_opencode_snapshot()
+    return (
+        snapshot.available,
+        snapshot.version,
+        tuple(
+            LiveOpencodeModel(id=model.id, name=model.name)
+            for model in snapshot.models
+            if is_offerable_free_vision_model(model)
+        ),
+    )
+
+
 class ModelSelectionStage:
     """Turns a user's picks (or the lack of them) into what each variant runs."""
 
@@ -758,6 +784,9 @@ class ModelSelectionStage:
         gemini_api_key: str | None = None,
         copilot_available: bool = False,
         copilot_model_ids: Sequence[str] = (),
+        opencode_available: bool = False,
+        opencode_version: str | None = None,
+        opencode_models: Sequence[LiveOpencodeModel] = (),
         selected_models: Sequence[Llm] = (),
         selected_specs: Sequence[ModelRunSpec] = (),
         unknown_selected_models: Sequence[str] = (),
@@ -774,6 +803,9 @@ class ModelSelectionStage:
                 gemini_api_key=gemini_api_key,
                 copilot_available=copilot_available,
                 copilot_model_ids=tuple(copilot_model_ids),
+                opencode_available=opencode_available,
+                opencode_version=opencode_version,
+                opencode_models=tuple(opencode_models),
             )
         )
         limit = variant_limit(generation_type, input_mode)
@@ -1356,6 +1388,15 @@ class CodeGenerationMiddleware(Middleware):
             # providers have credentials and, for Copilot, which models the
             # signed-in plan currently lists.
             copilot_snapshot = await get_copilot_snapshot(params.copilot_github_token)
+            # The catalog that validates picks must offer the same models
+            # the picker offered - including the local OpenCode service's
+            # live free pool. Omitting it silently dropped every OpenCode
+            # pick and fell back to four automatic variants.
+            (
+                opencode_available,
+                opencode_version,
+                opencode_live_models,
+            ) = await _opencode_catalog_fields()
             catalog = build_catalog(
                 ProviderCredentials(
                     openai_api_key=params.openai_api_key,
@@ -1368,6 +1409,9 @@ class CodeGenerationMiddleware(Middleware):
                         for model in copilot_snapshot.models
                         if bool(model.get("vision"))
                     ),
+                    opencode_available=opencode_available,
+                    opencode_version=opencode_version,
+                    opencode_models=opencode_live_models,
                     # The BYOK runtime is its own provider group; the direct
                     # providers above are untouched by it.
                     byok=params.integrations.byok_summary,
@@ -1378,6 +1422,9 @@ class CodeGenerationMiddleware(Middleware):
             selection = await model_selector.select_models(
                 generation_type=params.generation_type,
                 input_mode=params.input_mode,
+                opencode_available=opencode_available,
+                opencode_version=opencode_version,
+                opencode_models=opencode_live_models,
                 selected_specs=params.selected_specs,
                 unknown_selected_models=params.unknown_selected_models,
                 retry_specs=params.retry_specs,
