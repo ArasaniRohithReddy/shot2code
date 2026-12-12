@@ -436,6 +436,17 @@ describe("MCP runtime scope", () => {
     expect(scope.excludedModelIds).toEqual([]);
   });
 
+  test("applies to an OpenCode option too", () => {
+    const scope = mcpRuntimeScope(
+      settings(),
+      ["opencode/muse-ember-1.1-free"],
+      (modelId) =>
+        modelId.startsWith("opencode/") ? "opencode" : providerOf(modelId)
+    );
+    expect(scope.excludedModelIds).toEqual([]);
+    expect(describeMcpScope(scope)).toContain("OpenCode");
+  });
+
   test("applies to a BYOK option too", () => {
     const scope = mcpRuntimeScope(settings(), [BYOK_ID], providerOf);
     expect(scope.appliesToByok).toBe(true);

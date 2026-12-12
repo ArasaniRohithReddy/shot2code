@@ -2,7 +2,7 @@ import pytest
 from unittest.mock import AsyncMock
 
 from llm import Llm
-from model_catalog import ProviderCredentials, build_catalog
+from model_catalog import LiveCopilotModel, ProviderCredentials, build_catalog
 from routes.generate_code import ModelSelectionStage, variant_limit
 
 
@@ -309,7 +309,7 @@ class TestExplicitSelection:
             anthropic_api_key="key",
             gemini_api_key="key",
             copilot_available=True,
-            copilot_model_ids=("claude-opus-5",),
+            copilot_models=(LiveCopilotModel(id="claude-opus-5"),),
             selected_models=[
                 Llm.GPT_5_6_SOL_HIGH,
                 Llm.CLAUDE_OPUS_5_HIGH,
@@ -348,7 +348,7 @@ class TestStaleSelectionFiltering:
             generation_type="create",
             input_mode="image",
             copilot_available=True,
-            copilot_model_ids=("claude-opus-5",),
+            copilot_models=(LiveCopilotModel(id="claude-opus-5"),),
             selected_models=[Llm.COPILOT_CLAUDE_OPUS_5, Llm.COPILOT_GROK_4_6],
         )
 
@@ -426,11 +426,12 @@ class TestCopilotAutoSelection:
             generation_type="create",
             input_mode="image",
             copilot_available=True,
-            copilot_model_ids=(
-                "grok-4.6",
-                "claude-sonnet-4.6",
-                "gpt-5.6-sol",
-                "claude-opus-5",
+            copilot_models=(
+                LiveCopilotModel(id="grok-4.6"),
+                LiveCopilotModel(id="claude-sonnet-4.6"),
+                LiveCopilotModel(id="gpt-5.6-sol"),
+                LiveCopilotModel(id="claude-opus-5"),
+                LiveCopilotModel(id="brand-new-model-9"),
             ),
         )
 
@@ -447,7 +448,7 @@ class TestCopilotAutoSelection:
             generation_type="create",
             input_mode="video",
             copilot_available=True,
-            copilot_model_ids=("claude-opus-5", "gpt-5.6-sol"),
+            copilot_models=(LiveCopilotModel(id="claude-opus-5"), LiveCopilotModel(id="gpt-5.6-sol")),
         )
 
         assert selection.models == [

@@ -45,7 +45,6 @@ from integrations.copilot_sdk import (
 from llm import (
     CopilotSdkReasoningEffort,
     Llm,
-    get_copilot_reasoning_effort,
     get_model_api_name,
 )
 from video import extract_evenly_spaced_frames
@@ -579,11 +578,10 @@ class CopilotProviderSession(ProviderSession):
                 "content": self._system_prompt,
             }
         if self._allow_reasoning_effort:
-            reasoning_effort = self._reasoning_effort or get_copilot_reasoning_effort(
-                self._model
-            )
-            if reasoning_effort:
-                kwargs["reasoning_effort"] = reasoning_effort
+            # Explicit effort only (BYOK mapped models); curated and
+            # dynamically discovered Copilot models send none, as before.
+            if self._reasoning_effort:
+                kwargs["reasoning_effort"] = self._reasoning_effort
 
         self._session = await self._client.create_session(**kwargs)
         return self._session

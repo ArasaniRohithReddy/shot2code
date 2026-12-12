@@ -26,10 +26,12 @@ from integrations.config import (
     EMPTY_INTEGRATIONS,
     ByokConnection,
     IntegrationSettings,
+    discovered_neutral_base_model,
 )
 from integrations.copilot_sdk import (
     base_model_api_name,
     build_mcp_servers,
+    build_opencode_mcp_config,
     build_permission_handler,
     build_provider_config,
     copilot_base_directory,
@@ -98,7 +100,8 @@ def create_provider_session(
     copilot_web_search_enabled: bool = False,
     canonical_tools_override: Optional[list[CanonicalToolDefinition]] = None,
     copilot_skills_enabled: bool = True,
-    opencode_model_id: Optional[str] = None,
+    opencode_model_ref: Optional[tuple[str, str]] = None,
+    copilot_model_api_name: Optional[str] = None,
     backend_base_url: Optional[str] = None,
     builtin_agent_tools_enabled: bool = False,
     builtin_web_fetch_enabled: bool = False,
@@ -186,7 +189,7 @@ def create_provider_session(
     # caller passes the service's live model id explicitly (like a BYOK wire
     # model) and ``model`` is only its neutral compatibility template, so this
     # must run before provider dispatch on that template.
-    if opencode_model_id is not None:
+    if opencode_model_ref is not None:
         # No key check and no tool serialization: the session runs against the
         # user's local OpenCode service with dangerous tools denied by name
         # (see providers/opencode.py), so canonical tools cannot be offered.
@@ -194,13 +197,91 @@ def create_provider_session(
         # start, so a missing service fails with its own actionable message
         # instead of blocking session creation here.
         return OpencodeProviderSession(
-            model_id=opencode_model_id,
+            model_id=opencode_model_ref[1],
             prompt_messages=prompt_messages,
+            provider_id=opencode_model_ref[0],
             recorder=recorder,
             tools=canonical_tools,
             backend_base_url=backend_base_url,
+            skill_directories=skill_directories,
+            mcp_config=build_opencode_mcp_config(settings.active_mcp_servers),
             builtin_tools_enabled=builtin_agent_tools_enabled,
             builtin_web_fetch_enabled=builtin_web_fetch_enabled,
+        )
+
+    # Shared Copilot session construction for both the curated enum models
+    # and dynamically discovered ones (api name passed explicitly, template
+    # model only for prompt-shape compatibility).
+    def _copilot_canonical_tools() -> list[CanonicalToolDefinition]:
+        # A video becomes several frames, and Copilot enforces a per-request
+        # image limit. screenshot_preview returns yet more images which
+        # accumulate across turns and push the request over that limit, so
+        # drop it for video runs specifically.
+        if _contains_video(prompt_messages):
+            return canonical_tool_definitions(
+                image_generation_enabled=effective_image_generation,
+                image_editing_enabled=effective_image_editing,
+                background_removal_enabled=images.background_removal_enabled,
+                asset_extraction_enabled=should_extract_assets
+                and bool(gemini_api_key),
+                screenshot_enabled=False,
+                web_search_enabled=canonical_web_search,
+                page_fetch_enabled=search_settings.page_fetch_enabled,
+                free_image_search_enabled=free_images.is_usable,
+                icon_search_enabled=icons.is_usable,
+            )
+        return canonical_tools
+
+    def _make_copilot_session(
+        session_model: Llm,
+        *,
+        model_api_name: Optional[str] = None,
+    ) -> CopilotProviderSession:
+        # No key check: an explicit token is optional. Without one the SDK
+        # discovers credentials itself (stored Copilot CLI login, then gh CLI),
+        # which is the documented way to reuse an existing GitHub sign-in.
+        effective_copilot_token = copilot_github_token or (
+            COPILOT_GITHUB_TOKEN if copilot_use_logged_in_user else None
+        )
+        copilot_client = copilot.CopilotClient(
+            github_token=effective_copilot_token,
+            use_logged_in_user=(
+                copilot_use_logged_in_user and not effective_copilot_token
+            ),
+            log_level="error",
+        )
+        session_kwargs: dict[str, object] = {}
+        if model_api_name is not None:
+            session_kwargs["model_api_name"] = model_api_name
+        return CopilotProviderSession(
+            client=copilot_client,
+            model=session_model,
+            prompt_messages=prompt_messages,
+            tools=serialize_copilot_tools(_copilot_canonical_tools()),
+            recorder=recorder,
+            mcp_servers=build_mcp_servers(settings.active_mcp_servers),
+            # Always installed, not only when MCP servers exist: without a
+            # handler the runtime applies its own default policy, and a
+            # network-capable built-in would then have no shot2code-owned
+            # answer to "may this URL be fetched?".
+            permission_handler=build_permission_handler(
+                settings.active_mcp_servers,
+                allow_builtin_tools=builtin_agent_tools_enabled,
+                allow_builtin_web_fetch=builtin_web_fetch_enabled,
+            ),
+            allow_web_search=use_copilot_builtin_search,
+            allow_builtin_tools=builtin_agent_tools_enabled,
+            allow_builtin_web_fetch=builtin_web_fetch_enabled,
+            skill_directories=skill_directories,
+            **session_kwargs,  # type: ignore[arg-type]
+        )
+
+    # Dynamically discovered Copilot model (live plan listing has an api
+    # name the curated enum does not know).
+    if copilot_model_api_name is not None:
+        return _make_copilot_session(
+            discovered_neutral_base_model(),
+            model_api_name=copilot_model_api_name,
         )
 
     provider = provider_for_model(model)
@@ -245,59 +326,7 @@ def create_provider_session(
         )
 
     if provider == "copilot":
-        # A video becomes several frames, and Copilot enforces a per-request
-        # image limit. screenshot_preview returns yet more images which
-        # accumulate across turns and push the request over that limit, so drop
-        # it for video runs specifically.
-        if _contains_video(prompt_messages):
-            canonical_tools = canonical_tool_definitions(
-                image_generation_enabled=effective_image_generation,
-                image_editing_enabled=effective_image_editing,
-                background_removal_enabled=images.background_removal_enabled,
-                asset_extraction_enabled=should_extract_assets and bool(gemini_api_key),
-                screenshot_enabled=False,
-                web_search_enabled=canonical_web_search,
-                page_fetch_enabled=search_settings.page_fetch_enabled,
-                free_image_search_enabled=free_images.is_usable,
-                icon_search_enabled=icons.is_usable,
-            )
-
-        # No key check: an explicit token is optional. Without one the SDK
-        # discovers credentials itself (stored Copilot CLI login, then gh CLI),
-        # which is the documented way to reuse an existing GitHub sign-in.
-        effective_copilot_token = copilot_github_token or (
-            COPILOT_GITHUB_TOKEN if copilot_use_logged_in_user else None
-        )
-        copilot_client = copilot.CopilotClient(
-            github_token=effective_copilot_token,
-            use_logged_in_user=(
-                copilot_use_logged_in_user
-                and not effective_copilot_token
-            ),
-            log_level="error",
-        )
-        mcp_servers = build_mcp_servers(settings.active_mcp_servers)
-        return CopilotProviderSession(
-            client=copilot_client,
-            model=model,
-            prompt_messages=prompt_messages,
-            tools=serialize_copilot_tools(canonical_tools),
-            recorder=recorder,
-            mcp_servers=mcp_servers,
-            # Always installed, not only when MCP servers exist: without a
-            # handler the runtime applies its own default policy, and a
-            # network-capable built-in would then have no shot2code-owned
-            # answer to "may this URL be fetched?".
-            permission_handler=build_permission_handler(
-                settings.active_mcp_servers,
-                allow_builtin_tools=builtin_agent_tools_enabled,
-                allow_builtin_web_fetch=builtin_web_fetch_enabled,
-            ),
-            allow_web_search=use_copilot_builtin_search,
-            allow_builtin_tools=builtin_agent_tools_enabled,
-            allow_builtin_web_fetch=builtin_web_fetch_enabled,
-            skill_directories=skill_directories,
-        )
+        return _make_copilot_session(model)
 
     raise ValueError(f"Unsupported model: {model.value}")
 

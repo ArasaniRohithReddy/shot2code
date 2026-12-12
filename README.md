@@ -668,10 +668,11 @@ is a generated HTTP client), and the Python backend uses that same HTTP API
 against the service on this machine: shot2code discovers the registered
 service the way the JS client's `Service` API does (or honours
 `OPENCODE_BASE_URL` / `OPENCODE_PASSWORD`), and offers the vision-capable
-models it discovers live under the service's `opencode` provider — no
-maintained model list: a model OpenCode retires or starts charging for
-drops out of the picker on its own. That includes OpenCode's free-tier
-pool, which OpenCode lists as
+models it discovers live from the service — no maintained model list: a
+model OpenCode retires or starts charging for drops out of the picker on
+its own, and models from providers you connect inside OpenCode with
+`/connect` appear too, billed by those providers. That includes
+OpenCode's free-tier pool, which OpenCode lists as
 free **for a limited time** — some models carry daily request limits and
 regional restrictions, and the terms can change; check
 [opencode.ai/docs/zen](https://opencode.ai/docs/zen/) rather than treating it
@@ -691,8 +692,10 @@ file tools" and "Allow built-in web page fetching (unbounded)", under
 Copilot web research) lift those denies per run for both runtimes, with the
 risks spelled out next to the switches. If the plugin ever fails to load,
 the session falls back to replying with the complete page as text. Video
-input is not offered for OpenCode models yet, and MCP tools are not bridged
-into OpenCode sessions.
+input is not offered for OpenCode models yet. MCP servers you enable and
+trust in shot2code (and mark write-allowed) are injected into OpenCode
+sessions, as are your enabled shot2code skills; servers you configured
+inside OpenCode itself load the same way they do in the CLI.
 
 ### GitHub Copilot SDK BYOK
 

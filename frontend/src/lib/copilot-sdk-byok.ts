@@ -25,7 +25,7 @@ export type ByokProvider = "openai" | "azure" | "anthropic";
 export type ByokWireApi = "responses" | "completions";
 
 /** How one variant is executed. Carried per selection, never per provider. */
-export type ModelRuntime = "native" | "copilot-byok" | "opencode";
+export type ModelRuntime = "native" | "copilot-byok" | "opencode" | "copilot";
 
 /** The shot2code provider whose models a BYOK provider type can serve. */
 export type ByokBaseProvider = "openai" | "anthropic";
@@ -36,6 +36,7 @@ export const MODEL_RUNTIMES: ModelRuntime[] = [
   "native",
   "copilot-byok",
   "opencode",
+  "copilot",
 ];
 
 /** Mirrors `BYOK_SELECTION_PREFIX` in backend/integrations/config.py. */

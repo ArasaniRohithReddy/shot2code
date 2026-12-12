@@ -35,16 +35,18 @@ from integrations.config import (
     byok_selection_id,
     is_byok_selection_id,
     is_valid_wire_model,
+    copilot_selection_id,
+    discovered_neutral_base_model,
     neutral_base_model,
     opencode_neutral_base_model,
     opencode_selection_id,
     parse_byok_selection_id,
+    parse_copilot_selection_id,
     parse_opencode_selection_id,
 )
 from llm import (
     ANTHROPIC_MODELS,
     COPILOT_MODEL_CONFIG,
-    COPILOT_MODELS,
     GEMINI_MODELS,
     MODEL_PROVIDERS,
     OPENAI_MODELS,
@@ -223,11 +225,10 @@ class CatalogModel:
     @property
     def model(self) -> Llm:
         """The model whose capabilities this entry runs with."""
-        if self.runtime == "opencode":
-            # A discovered service model has no ``Llm`` of its own; it runs
-            # under the neutral non-reasoning template like a custom BYOK
-            # endpoint model.
-            return opencode_neutral_base_model()
+        if self.runtime in ("opencode", "copilot"):
+            # A discovered model has no ``Llm`` of its own; it runs under
+            # the neutral non-reasoning template like a custom BYOK model.
+            return discovered_neutral_base_model()
         if self.base_model_id is None and self.wire_model is not None:
             # A custom endpoint model runs under a neutral template.
             return neutral_base_model(
@@ -285,13 +286,30 @@ def _no_request_providers() -> frozenset[ModelProvider]:
 
 @dataclass(frozen=True)
 class LiveOpencodeModel:
-    """One model the running local OpenCode service lists in its free pool.
+    """One model the running local OpenCode service currently offers.
 
-    Deliberately just the service's own id and display name: the catalog
-    must not accrete a curated table for a pool that changes upstream
-    without a shot2code release. Whatever the service stops listing stops
-    being offered, and whatever it adds appears - the guardrails (vision,
-    tools, chat, $0 tiers) are applied before this reaches the catalog.
+    Deliberately just the service's own provider + id + display name: the
+    catalog must not accrete a curated table for a list that changes
+    upstream without a shot2code release. Whatever the service stops
+    listing stops being offered, and whatever it adds appears - the
+    guardrails (vision, tools, chat, enabled, $0 tiers for the service's
+    own free pool) are applied before this reaches the catalog.
+    """
+
+    id: str
+    name: str = ""
+    provider_id: str = "opencode"
+
+
+@dataclass(frozen=True)
+class LiveCopilotModel:
+    """One vision model the signed-in Copilot plan currently offers.
+
+    ``id`` is the SDK api name (``claude-sonnet-5``); ``name`` is the SDK's
+    display name when it reports one. Known models map onto the curated
+    enum (unchanged native selections); unknown ones become dynamic
+    ``copilot``-runtime entries - a new GitHub model is offerable the
+    moment the plan lists it, with no shot2code release.
     """
 
     id: str
@@ -307,10 +325,10 @@ class ProviderCredentials:
     gemini_api_key: str | None = None
     copilot_available: bool = False
     copilot_login: str | None = None
-    copilot_model_ids: tuple[str, ...] = ()
+    copilot_models: tuple[LiveCopilotModel, ...] = ()
     # The local OpenCode service, when one answers: its version and the live
-    # free-pool vision models it lists (already guardrail-filtered by the
-    # caller via ``opencode_client.is_offerable_free_vision_model``).
+    # vision models it lists (already guardrail-filtered by the caller via
+    # ``opencode_client.is_offerable_service_vision_model``).
     opencode_available: bool = False
     opencode_version: str | None = None
     opencode_models: tuple["LiveOpencodeModel", ...] = ()
@@ -350,26 +368,26 @@ def _curated_models(models: Iterable[Llm]) -> tuple[CatalogModel, ...]:
 
 
 def _copilot_models(
-    live_ids: Sequence[str],
-) -> tuple[tuple[CatalogModel, ...], tuple[str, ...]]:
-    """Map live Copilot ids onto the models this build can actually route to."""
+    live_models: Sequence[LiveCopilotModel],
+) -> tuple[CatalogModel, ...]:
+    """Offer every live vision model the plan lists.
+
+    Known models keep their curated enum identity (native runtime, saved
+    selections and history untouched). Unknown ones become dynamic
+    ``copilot``-runtime entries whose wire model is the SDK api name - so a
+    model GitHub adds tomorrow is pickable today, and one it retires drops
+    out on its own. Nothing is "unsupported" anymore by construction.
+    """
     known_by_api_name = {
         get_copilot_api_name(model): model for model in COPILOT_MODEL_CONFIG
     }
 
-    entries: list[CatalogModel] = []
-    unsupported: list[str] = []
-    seen: set[str] = set()
-    for api_name in live_ids:
-        if api_name in seen:
-            continue
-        seen.add(api_name)
+    entries: dict[str, CatalogModel] = {}
+    for live in live_models:
+        api_name = live.id
         model = known_by_api_name.get(api_name)
-        if model is None:
-            unsupported.append(api_name)
-            continue
-        entries.append(
-            CatalogModel(
+        if model is not None:
+            entries[model.value] = CatalogModel(
                 id=model.value,
                 provider="copilot",
                 label=_prettify_family(api_name),
@@ -379,8 +397,22 @@ def _copilot_models(
                 recommended=False,
                 supports_video=True,
             )
+            continue
+        label = live.name.strip() or _prettify_family(api_name)
+        entries[copilot_selection_id(api_name)] = CatalogModel(
+            id=copilot_selection_id(api_name),
+            provider="copilot",
+            label=label,
+            family=label,
+            effort=None,
+            status="available",
+            recommended=False,
+            supports_video=True,
+            runtime="copilot",
+            base_model_id=None,
+            wire_model=api_name,
         )
-    return tuple(entries), tuple(unsupported)
+    return tuple(entries[key] for key in sorted(entries))
 
 
 def _opencode_models(
@@ -399,11 +431,18 @@ def _opencode_models(
     entries: dict[str, CatalogModel] = {}
     for live in live_models:
         label = live.name.strip() or _prettify_family(live.id)
-        entries[live.id] = CatalogModel(
-            id=opencode_selection_id(live.id),
+        entries[opencode_selection_id(live.provider_id, live.id)] = CatalogModel(
+            id=opencode_selection_id(live.provider_id, live.id),
             provider="opencode",
             label=label,
-            family=label,
+            # Connected-provider models carry their provider in the family
+            # so same-named models from different providers stay distinct
+            # in the compact picker trigger.
+            family=(
+                label
+                if live.provider_id == "opencode"
+                else f"{live.provider_id} · {label}"
+            ),
             effort=None,
             status="available",
             recommended=False,
@@ -504,7 +543,7 @@ def build_catalog(credentials: ProviderCredentials) -> ModelCatalog:
     providers: list[ProviderCatalog] = []
     for provider_id in PROVIDER_ORDER:
         if provider_id == "copilot":
-            models, unsupported = _copilot_models(credentials.copilot_model_ids)
+            models = _copilot_models(credentials.copilot_models)
             detail = (
                 f"Signed in as {credentials.copilot_login}"
                 if credentials.copilot_available and credentials.copilot_login
@@ -527,7 +566,7 @@ def build_catalog(credentials: ProviderCredentials) -> ModelCatalog:
                     ),
                     source_kind=PROVIDER_SOURCE_KIND[provider_id],
                     models=models,
-                    unsupported_model_ids=unsupported,
+                    unsupported_model_ids=(),
                     detail=detail,
                 )
             )
@@ -557,9 +596,11 @@ def build_catalog(credentials: ProviderCredentials) -> ModelCatalog:
                     unsupported_model_ids=(),
                     detail=(
                         f"Local OpenCode service{version_part} on this "
-                        f"machine — the $0 vision models it currently lists "
-                        f"(discovered live, never a maintained list). "
-                        f"{OPENCODE_FREE_MODELS_NOTE}"
+                        f"machine — vision models it currently lists, "
+                        f"discovered live (never a maintained list): its "
+                        f"$0 free pool plus models from providers connected "
+                        f"in OpenCode (`/connect`), billed by those "
+                        f"providers. {OPENCODE_FREE_MODELS_NOTE}"
                         if credentials.opencode_available
                         else "No local OpenCode service found. Install "
                         "OpenCode and run it once so its background service "
@@ -659,6 +700,9 @@ class ModelRunSpec:
     selection_id: str
     runtime: ModelRuntime = "native"
     wire_model: str | None = None
+    # The provider inside the local OpenCode service (`opencode` for its own
+    # free pool, otherwise whichever provider the user connected there).
+    opencode_provider_id: str | None = None
 
     @staticmethod
     def native(model: Llm) -> "ModelRunSpec":
@@ -673,18 +717,34 @@ class ModelRunSpec:
         )
 
     @staticmethod
-    def opencode(model_id: str) -> "ModelRunSpec":
+    def opencode(provider_id: str, model_id: str) -> "ModelRunSpec":
         """A model discovered from the local OpenCode service at runtime.
 
         ``model`` is the neutral compatibility template (never sent, never
-        shown); the selection id and ``wire_model`` carry the service's own
-        model id, which is the only name that is true.
+        shown); the selection id, ``opencode_provider_id`` and ``wire_model``
+        carry the service's own provider + model id, the only names that
+        are true.
         """
         return ModelRunSpec(
             model=opencode_neutral_base_model(),
-            selection_id=opencode_selection_id(model_id),
+            selection_id=opencode_selection_id(provider_id, model_id),
             runtime="opencode",
             wire_model=model_id,
+            opencode_provider_id=provider_id,
+        )
+
+    @staticmethod
+    def copilot(api_name: str) -> "ModelRunSpec":
+        """A Copilot model discovered live that the curated enum lacks.
+
+        ``model`` is the neutral template (never sent); ``wire_model`` is
+        the SDK api name, which is what the session is created with.
+        """
+        return ModelRunSpec(
+            model=discovered_neutral_base_model(),
+            selection_id=copilot_selection_id(api_name),
+            runtime="copilot",
+            wire_model=api_name,
         )
 
     @staticmethod
@@ -711,6 +771,10 @@ class ModelRunSpec:
     @property
     def is_opencode(self) -> bool:
         return self.runtime == "opencode"
+
+    @property
+    def is_copilot(self) -> bool:
+        return self.runtime == "copilot"
 
     @property
     def is_custom_model(self) -> bool:
@@ -783,9 +847,12 @@ def _spec_from_entry(entry: object) -> tuple[ModelRunSpec | None, str | None]:
         parsed = parse_byok_selection_id(entry)
         if parsed is not None:
             return ModelRunSpec.from_byok_selection(parsed), None
-        opencode_model_id = parse_opencode_selection_id(entry)
-        if opencode_model_id is not None:
-            return ModelRunSpec.opencode(opencode_model_id), None
+        opencode_ref = parse_opencode_selection_id(entry)
+        if opencode_ref is not None:
+            return ModelRunSpec.opencode(opencode_ref[0], opencode_ref[1]), None
+        copilot_api = parse_copilot_selection_id(entry)
+        if copilot_api is not None:
+            return ModelRunSpec.copilot(copilot_api), None
         return None, entry if entry.strip() else None
 
     if not isinstance(entry, Mapping):
@@ -805,13 +872,29 @@ def _spec_from_entry(entry: object) -> tuple[ModelRunSpec | None, str | None]:
 
     # The identity is authoritative: it already encodes provider, runtime and,
     # for a custom endpoint model, the exact name to send.
-    opencode_model_id = (
-        parse_opencode_selection_id(identity) if identity else None
-    )
-    if opencode_model_id is not None:
-        return ModelRunSpec.opencode(opencode_model_id), None
+    opencode_ref = parse_opencode_selection_id(identity) if identity else None
+    if opencode_ref is not None:
+        return ModelRunSpec.opencode(opencode_ref[0], opencode_ref[1]), None
+    if runtime == "copilot" and wire_model:
+        return ModelRunSpec.copilot(wire_model), None
+    # Dynamic Copilot identity (unknown to the enum): the id is authoritative
+    # even though older frontends label its runtime "native" with itself as
+    # base model. Known enum ids never reach here (model_from_value below).
+    if identity and model_from_value(identity) is None:
+        copilot_api = parse_copilot_selection_id(identity)
+        if copilot_api is not None:
+            return ModelRunSpec.copilot(copilot_api), None
     if runtime == "opencode" and wire_model:
-        return ModelRunSpec.opencode(wire_model), None
+        raw_oc_provider = entry.get("provider")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        oc_provider = (
+            raw_oc_provider
+            if isinstance(raw_oc_provider, str)
+            and raw_oc_provider.strip()
+            and "/" not in raw_oc_provider
+            and "#" not in raw_oc_provider
+            else "opencode"
+        )
+        return ModelRunSpec.opencode(oc_provider.strip(), wire_model), None
 
     parsed = parse_byok_selection_id(identity) if identity else None
     if parsed is not None:
@@ -885,6 +968,8 @@ def filter_run_specs(
         provider: ModelProvider = (
             "opencode"
             if spec.is_opencode
+            else "copilot"
+            if spec.is_copilot
             else "sdk-byok"
             if spec.is_byok
             else provider_for_model(spec.model)

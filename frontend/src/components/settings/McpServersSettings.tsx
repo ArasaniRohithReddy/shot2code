@@ -302,9 +302,10 @@ export default function McpServersSettings({
 
       <div className="space-y-4 p-4">
         <p className="text-xs leading-5 text-gray-500 dark:text-zinc-400">
-          MCP tools are offered to GitHub Copilot options and Copilot SDK BYOK
-          options only. Models running on their own OpenAI, Anthropic or Gemini
-          key never see them. Everything you enter here is stored on this device.
+          MCP tools are offered to GitHub Copilot options, Copilot SDK BYOK
+          options, and OpenCode options (write-allowed servers only there).
+          Models running on their own OpenAI, Anthropic or Gemini key never
+          see them. Everything you enter here is stored on this device.
         </p>
         {scopeNote && (
           <p className="text-xs leading-5 text-gray-600 dark:text-zinc-300">

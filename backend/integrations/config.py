@@ -38,12 +38,17 @@ McpTransport = Literal["stdio", "http", "sse"]
 
 # How one variant is executed. A selection carries this, not a provider: the
 # same base model can appear twice in one run, once per runtime.
-ModelRuntime = Literal["native", "copilot-byok", "opencode"]
+ModelRuntime = Literal["native", "copilot-byok", "opencode", "copilot"]
 
 BYOK_PROVIDERS: tuple[ByokProvider, ...] = ("openai", "azure", "anthropic")
 WIRE_APIS: tuple[WireApi, ...] = ("responses", "completions")
 MCP_TRANSPORTS: tuple[McpTransport, ...] = ("stdio", "http", "sse")
-MODEL_RUNTIMES: tuple[ModelRuntime, ...] = ("native", "copilot-byok", "opencode")
+MODEL_RUNTIMES: tuple[ModelRuntime, ...] = (
+    "native",
+    "copilot-byok",
+    "opencode",
+    "copilot",
+)
 
 # Every BYOK run identity starts with this. No ``Llm`` value does, which is
 # what guarantees it can never collide with a direct model id.
@@ -56,6 +61,13 @@ BYOK_SELECTION_PREFIX = "sdk-byok/"
 # retires simply stops being offered, and a new one appears without a
 # shot2code release.
 OPENCODE_SELECTION_PREFIX = "opencode/"
+
+# Dynamic Copilot selections also start with `copilot/`, but only for models
+# the curated enum does not know (see model_catalog._copilot_models): known
+# models keep their long-standing native identity `copilot/<api name>` from
+# the enum value, discovered ones carry runtime "copilot" with the api name
+# as wire model. The prefix is shared; the runtime distinguishes them.
+COPILOT_SELECTION_PREFIX = "copilot/"
 
 # Which shot2code models a BYOK provider type may be based on. Azure serves
 # OpenAI deployments, so both map onto the OpenAI catalog. There is no Gemini
@@ -206,26 +218,51 @@ def is_byok_selection_id(value: object) -> bool:
     return isinstance(value, str) and value.startswith(BYOK_SELECTION_PREFIX)
 
 
-def opencode_selection_id(model_id: str) -> str:
-    """The run identity for one model the local OpenCode service lists."""
-    return f"{OPENCODE_SELECTION_PREFIX}{model_id}"
+_OPENCODE_PROVIDER_ID = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 
-def parse_opencode_selection_id(value: object) -> str | None:
-    """The service model id an OpenCode run identity addresses, or ``None``.
+def opencode_selection_id(provider_id: str, model_id: str) -> str:
+    """The run identity for one model the local OpenCode service lists.
 
-    The segment after the prefix is the service's own model id, validated
-    with the same rules as an endpoint wire model. It stays dynamic on
-    purpose: shot2code never curates which free-pool models exist, the
-    running service is the list, and the catalog filter decides what may
-    actually be picked.
+    The service's own ``opencode`` provider keeps the compact legacy shape
+    (``opencode/<model id>``, what saved selections from the free-pool-only
+    catalog carry). Models from providers the user connected in OpenCode
+    (``/connect``) carry their provider segment with the model id
+    URL-encoded, so a slash in a model id can never be mistaken for
+    structure - the same trick as BYOK custom identities.
+    """
+    if provider_id == "opencode":
+        return f"{OPENCODE_SELECTION_PREFIX}{model_id}"
+    return (
+        f"{OPENCODE_SELECTION_PREFIX}{provider_id}/"
+        f"{quote(model_id, safe='')}"
+    )
+
+
+def parse_opencode_selection_id(value: object) -> tuple[str, str] | None:
+    """The ``(providerID, modelID)`` an OpenCode run identity addresses.
+
+    Two shapes: the legacy free-pool ``opencode/<model id>`` (provider
+    implied ``opencode``) and ``opencode/<provider>/<encoded model id>``
+    for models from providers connected via OpenCode's ``/connect``.
+    Stays dynamic on purpose: shot2code never curates which models exist,
+    the running service is the list, and the catalog filter decides what
+    may actually be picked.
     """
     if not isinstance(value, str) or not value.startswith(OPENCODE_SELECTION_PREFIX):
         return None
-    model_id = value[len(OPENCODE_SELECTION_PREFIX) :]
-    if not is_valid_wire_model(model_id):
-        return None
-    return model_id.strip()
+    rest = value[len(OPENCODE_SELECTION_PREFIX) :]
+    provider_value, separator, remainder = rest.partition("/")
+    if separator and remainder and _OPENCODE_PROVIDER_ID.match(provider_value):
+        try:
+            model_id = unquote(remainder)
+        except Exception:
+            return None
+        if is_valid_wire_model(model_id):
+            return provider_value, model_id.strip()
+    if is_valid_wire_model(rest):
+        return "opencode", rest.strip()
+    return None
 
 
 def is_opencode_selection_id(value: object) -> bool:
@@ -233,8 +270,8 @@ def is_opencode_selection_id(value: object) -> bool:
     return isinstance(value, str) and value.startswith(OPENCODE_SELECTION_PREFIX)
 
 
-def opencode_neutral_base_model() -> Llm:
-    """Compatibility template for a discovered OpenCode model.
+def discovered_neutral_base_model() -> Llm:
+    """Compatibility template for a discovered (non-enum) model.
 
     Same reasoning as the BYOK custom template: a discovered model has no
     shot2code behavior of its own, so it runs under a non-reasoning template
@@ -242,6 +279,30 @@ def opencode_neutral_base_model() -> Llm:
     selection id and wire model are what the user picked and what runs.
     """
     return NEUTRAL_BASE_MODELS["openai"]
+
+
+def opencode_neutral_base_model() -> Llm:
+    return discovered_neutral_base_model()
+
+
+def copilot_selection_id(api_name: str) -> str:
+    """The run identity for one Copilot model discovered from the plan."""
+    return f"{COPILOT_SELECTION_PREFIX}{api_name}"
+
+
+def parse_copilot_selection_id(value: object) -> str | None:
+    """The SDK api name a dynamic Copilot identity addresses, or ``None``.
+
+    Only for ids the curated enum does not know: callers check
+    ``model_from_value`` first so long-standing native selections keep
+    their exact existing meaning.
+    """
+    if not isinstance(value, str) or not value.startswith(COPILOT_SELECTION_PREFIX):
+        return None
+    api_name = value[len(COPILOT_SELECTION_PREFIX) :]
+    if not is_valid_wire_model(api_name):
+        return None
+    return api_name.strip()
 
 
 def is_valid_wire_model(value: object) -> bool:

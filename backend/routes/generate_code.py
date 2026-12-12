@@ -59,6 +59,7 @@ from llm import (
     provider_for_model,
 )
 from model_catalog import (
+    LiveCopilotModel,
     LiveOpencodeModel,
     ModelCatalog,
     ModelRunSpec,
@@ -109,7 +110,7 @@ from uploaded_assets import (
 )
 from agent.runner import Agent
 from copilot_auth import get_copilot_snapshot
-from opencode_client import get_opencode_snapshot, is_offerable_free_vision_model
+from opencode_client import get_opencode_snapshot, is_offerable_service_vision_model
 from fs_logging.agent_runs import AgentRunRecorder
 from routes.model_choice_sets import (
     ALL_KEYS_MODELS_DEFAULT,
@@ -185,6 +186,8 @@ def _empty_metadata() -> Dict[str, Any]:
 
 def _error_provider(spec: "ModelRunSpec") -> str:
     """Which provider a failing variant should be blamed on."""
+    if spec.is_copilot:
+        return "copilot"
     if spec.is_opencode:
         return "opencode"
     if spec.is_byok:
@@ -775,9 +778,11 @@ async def _opencode_catalog_fields() -> tuple[
         snapshot.available,
         snapshot.version,
         tuple(
-            LiveOpencodeModel(id=model.id, name=model.name)
+            LiveOpencodeModel(
+                id=model.id, name=model.name, provider_id=model.provider_id
+            )
             for model in snapshot.models
-            if is_offerable_free_vision_model(model)
+            if is_offerable_service_vision_model(model)
         ),
     )
 
@@ -796,7 +801,7 @@ class ModelSelectionStage:
         anthropic_api_key: str | None = None,
         gemini_api_key: str | None = None,
         copilot_available: bool = False,
-        copilot_model_ids: Sequence[str] = (),
+        copilot_models: Sequence[LiveCopilotModel] = (),
         opencode_available: bool = False,
         opencode_version: str | None = None,
         opencode_models: Sequence[LiveOpencodeModel] = (),
@@ -815,7 +820,7 @@ class ModelSelectionStage:
                 anthropic_api_key=anthropic_api_key,
                 gemini_api_key=gemini_api_key,
                 copilot_available=copilot_available,
-                copilot_model_ids=tuple(copilot_model_ids),
+                copilot_models=tuple(copilot_models),
                 opencode_available=opencode_available,
                 opencode_version=opencode_version,
                 opencode_models=tuple(opencode_models),
@@ -861,7 +866,7 @@ class ModelSelectionStage:
                 )
 
         try:
-            models = self._auto_models(
+            specs = self._auto_specs(
                 generation_type,
                 input_mode,
                 limit,
@@ -874,13 +879,40 @@ class ModelSelectionStage:
         if notices:
             notices.append("Fell back to automatic model selection.")
         return self._describe(
-            # Automatic selection is always native: BYOK is opt-in per pick.
+            # Automatic selection is native or dynamically discovered
+            # Copilot: BYOK/OpenCode stay opt-in per pick.
             ModelSelection(
-                specs=[ModelRunSpec.native(model) for model in models],
+                specs=list(specs),
                 notices=notices,
                 dropped=[],
             )
         )
+
+    def _auto_specs(
+        self,
+        generation_type: Literal["create", "update"],
+        input_mode: InputMode,
+        num_variants: int,
+        catalog: ModelCatalog,
+    ) -> List[ModelRunSpec]:
+        """Automatic lineup as run specs (Copilot may be dynamic)."""
+        available = set(catalog.available_providers)
+        if input_mode == "video" and "gemini" not in available:
+            copilot_specs = self._copilot_auto_specs(catalog)
+            if copilot_specs:
+                return _cycle(copilot_specs, NUM_VARIANTS_VIDEO)
+            raise Exception("No video-capable credentials")
+        if not (
+            {"openai", "anthropic", "gemini"} & available
+        ):
+            copilot_specs = self._copilot_auto_specs(catalog)
+            if not copilot_specs:
+                raise Exception("No usable credentials")
+            return _cycle(copilot_specs, num_variants)
+        models = self._auto_models(
+            generation_type, input_mode, num_variants, catalog
+        )
+        return [ModelRunSpec.native(model) for model in models]
 
     def _describe(self, selection: "ModelSelection") -> "ModelSelection":
         print("Variant models:")
@@ -971,7 +1003,7 @@ class ModelSelectionStage:
         return _cycle(models, num_variants)
 
     def _copilot_auto_models(self, catalog: ModelCatalog) -> List[Llm]:
-        """Preferred Copilot models first, then whatever else the plan offers."""
+        """Preferred curated Copilot models the plan offers, in lineup order."""
         offered = {
             model.id
             for provider in catalog.providers
@@ -986,7 +1018,32 @@ class ModelSelectionStage:
             for model in COPILOT_MODELS
             if model.value in offered and model not in preferred
         ]
+        # Deterministic tail order (the enum set has no iteration contract).
+        remaining.sort(key=lambda model: model.value)
         return preferred + remaining
+
+    def _copilot_auto_specs(self, catalog: ModelCatalog) -> List[ModelRunSpec]:
+        """Automatic Copilot lineup: curated preferred first, then the rest.
+
+        Remaining offered models keep catalog order - curated enum models
+        as native specs, dynamically discovered ones as ``copilot`` specs -
+        so a plan-only lineup works with no enum knowledge at all.
+        """
+        specs: list[ModelRunSpec] = [
+            ModelRunSpec.native(model)
+            for model in self._copilot_auto_models(catalog)
+        ]
+        covered = {spec.selection_id for spec in specs}
+        for provider in catalog.providers:
+            if provider.id != "copilot" or not provider.available:
+                continue
+            for entry in provider.models:
+                if entry.id in covered:
+                    continue
+                api_name = entry.wire_model or entry.id.removeprefix("copilot/")
+                specs.append(ModelRunSpec.copilot(api_name))
+                covered.add(entry.id)
+        return specs
 
 
 class PromptCreationStage:
@@ -1242,7 +1299,15 @@ class AgenticGenerationStage:
                 byok_wire_model=spec.wire_model,
                 # Discovered local-service identity: the wire model is the
                 # service's live model id. Native/BYOK specs pass None.
-                opencode_model_id=spec.wire_model if spec.is_opencode else None,
+                opencode_model_ref=(
+                    (spec.opencode_provider_id or "opencode", spec.wire_model or "")
+                    if spec.is_opencode
+                    else None
+                ),
+                # Dynamically discovered Copilot model (not in the enum).
+                copilot_model_api_name=(
+                    spec.wire_model if spec.is_copilot else None
+                ),
             )
             if completion:
                 await self.send_message("setCode", completion, index, None, None)
@@ -1423,8 +1488,11 @@ class CodeGenerationMiddleware(Middleware):
                     gemini_api_key=params.gemini_api_key,
                     copilot_available=copilot_snapshot.available,
                     copilot_login=copilot_snapshot.login,
-                    copilot_model_ids=tuple(
-                        str(model["id"])
+                    copilot_models=tuple(
+                        LiveCopilotModel(
+                            id=str(model["id"]),
+                            name=str(model.get("name") or ""),
+                        )
                         for model in copilot_snapshot.models
                         if bool(model.get("vision"))
                     ),

@@ -193,8 +193,18 @@ come from the filtered SSE feed plus a message poller; failures
 which also owns the hedged OpenCode quota wording (the provider carries
 only the upstream message — composing in both places nested the text).
 OpenCode's own tool executions surface as external feed events, with
-bridged canonical names skipped (the engine already reports those). MCP is
-not bridged into OpenCode sessions, and video is not offered
+bridged canonical names skipped (the engine already reports those). The
+SSE subscription must use repeated `types=` params — comma-joined is a
+400 on the live service and silently kills the feed (verified; the poller
+masked it). Discovery is wider than the free pool: models from providers
+the user connected in OpenCode (`/connect`) are offered too (billed by
+those providers), under provider-qualified selection ids
+(`opencode/<provider>/<encoded model>`; the free pool keeps the legacy
+compact shape). Shot2code's trusted+write-allowed MCP servers are injected
+as a location `opencode.jsonc` (read-only-marked servers are *not* —
+OpenCode config has no per-tool read-only gate), and enabled shot2code
+skills are copied into `.opencode/skills/`; both verified live, executions
+surfaced like other external tools. Video is not offered
 (`supports_video=False`).
 
 **Built-in opt-ins (both agent runtimes).** Settings →

@@ -63,6 +63,12 @@ from agent.providers.opencode_bridge import (
 from agent.tools import CanonicalToolDefinition, ToolCall
 from fs_logging.agent_runs import AgentRunRecorder
 from integrations.copilot_sdk import summarize_tool_output
+from skills.store import (
+    MAX_SKILL_FILES,
+    MAX_SKILL_TOTAL_BYTES,
+    SKILL_NAME_PATTERN,
+    TEXT_EXTENSIONS,
+)
 from opencode_client import (
     OpencodeEndpoint,
     OpencodeGenerationError,
@@ -338,6 +344,73 @@ export default Plugin.define({
     )
 
 
+def _copy_enabled_skills(location_dir: str, skill_directories: list[str]) -> int:
+    """Copy shot2code's enabled skills into the session location.
+
+    OpenCode discovers skills per location from ``.opencode/skills`` (plus
+    the user's global skills, which keep working untouched), so shot2code's
+    own enabled skills travel the same way Copilot receives them via
+    ``skill_directories``. Bounded by the skills store's own limits and
+    fail-soft per skill: a bad copy must never fail a generation.
+    Returns how many skills were copied.
+    """
+    copied = 0
+    for raw_dir in skill_directories:
+        try:
+            src = Path(raw_dir)
+            name = src.name
+            if not SKILL_NAME_PATTERN.fullmatch(name):
+                continue
+            if not (src / "SKILL.md").is_file():
+                continue
+            files = [p for p in src.rglob("*") if p.is_file()]
+            if not files or len(files) > MAX_SKILL_FILES:
+                continue
+            total = 0
+            plan: list[tuple[Path, Path]] = []
+            valid = True
+            for file in files:
+                relative = file.relative_to(src)
+                if relative.suffix.lower() not in TEXT_EXTENSIONS:
+                    valid = False
+                    break
+                total += file.stat().st_size
+                if total > MAX_SKILL_TOTAL_BYTES:
+                    valid = False
+                    break
+                plan.append((file, Path(location_dir) / ".opencode" / "skills" / name / relative))
+            if not valid:
+                continue
+            for source_file, target in plan:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source_file, target)
+            copied += 1
+        except Exception as exc:
+            print(f"[opencode] skill copy skipped a directory: {type(exc).__name__}")
+            continue
+    return copied
+
+
+def _write_mcp_config(location_dir: str, mcp_config: dict[str, Any]) -> Path:
+    """Location config carrying shot2code's trusted MCP servers.
+
+    Written as ``opencode.jsonc`` (plain JSON is valid JSONC) so the local
+    service connects them for this session only; the throwaway location -
+    and this file, with any env/header tokens - is deleted on close.
+    """
+    config_path = Path(location_dir) / "opencode.jsonc"
+    config_path.write_text(
+        json.dumps(
+            {
+                "$schema": "https://opencode.ai/config.json",
+                "mcp": mcp_config,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return config_path
+
+
 def _write_plugin(location_dir: str, source: str) -> Path:
     plugin_dir = (
         Path(location_dir) / ".opencode" / "plugins" / _PLUGIN_ID
@@ -423,23 +496,29 @@ class OpencodeProviderSession(ProviderSession):
         self,
         model_id: str,
         prompt_messages: list[ChatCompletionMessageParam],
+        provider_id: str = "opencode",
         recorder: Optional[AgentRunRecorder] = None,
         endpoint: Optional[OpencodeEndpoint] = None,
         location_dir: Optional[str] = None,
         tools: Optional[list[CanonicalToolDefinition]] = None,
         backend_base_url: Optional[str] = None,
+        skill_directories: Optional[list[str]] = None,
+        mcp_config: Optional[dict[str, Any]] = None,
         builtin_tools_enabled: bool = False,
         builtin_web_fetch_enabled: bool = False,
     ):
         # The service's own model id, discovered at runtime - never a
         # shot2code enum value (there are no OpenCode members to curate).
         self._model_id = model_id
+        self._provider_id = provider_id or "opencode"
         self._recorder = recorder
         self._endpoint = endpoint
         self._system_text, self._user_text, self._files = _flatten_prompt_parts(
             prompt_messages
         )
         self._tools = list(tools or [])
+        self._skill_directories = list(skill_directories or [])
+        self._mcp_config = dict(mcp_config or {})
         self._backend_base_url = (backend_base_url or "").rstrip("/") or None
         self._builtin_tools_enabled = builtin_tools_enabled
         self._builtin_web_fetch_enabled = builtin_web_fetch_enabled
@@ -660,6 +739,20 @@ class OpencodeProviderSession(ProviderSession):
         if self._location_dir is None:
             self._location_dir = tempfile.mkdtemp(prefix="shot2code-opencode-")
 
+        if self._skill_directories:
+            copied = _copy_enabled_skills(
+                self._location_dir, self._skill_directories
+            )
+            if copied:
+                print(f"[opencode] copied {copied} enabled skill(s) into session")
+
+        if self._mcp_config:
+            _write_mcp_config(self._location_dir, self._mcp_config)
+            print(
+                "[opencode] injected "
+                f"{len(self._mcp_config)} trusted MCP server(s) into session"
+            )
+
         bridge_wanted = bool(self._tools and self._backend_base_url)
         if bridge_wanted:
             self._bridge_token = uuid.uuid4().hex
@@ -680,7 +773,7 @@ class OpencodeProviderSession(ProviderSession):
                     "title": "shot2code generation",
                     "location": {"directory": self._location_dir},
                     "model": {
-                        "providerID": "opencode",
+                        "providerID": self._provider_id,
                         "id": self._model_id,
                     },
                     "permissions": self._permissions(),
@@ -698,23 +791,19 @@ class OpencodeProviderSession(ProviderSession):
             self._session_id = session_id
 
         if bridge_wanted:
-            # Verification is advisory only. The plugin list lags session
-            # creation (verified live: empty right after create, yet the
-            # model's first step already sees the tools), so gating the
-            # prompt on it would randomly demote runs to text mode. Send the
-            # tools prompt regardless; if the plugin truly never loaded, the
-            # model adapts and replies with complete HTML text, which the
-            # engine finalizes - degradation, not failure. The bridge token
-            # stays registered until close for the same reason.
             self._tools_active = await self._verify_plugin_active(
                 endpoint, self._location_dir
             )
             if not self._tools_active:
+                # Degrade to the tool-less text path instead of failing:
+                # the model is told to reply with complete HTML text.
                 print(
-                    "[opencode] tool plugin not yet visible in plugin list; "
-                    "proceeding with bridged tools anyway (see _start)"
+                    "[opencode] tool plugin did not activate; "
+                    "falling back to text-only generation"
                 )
-            self._tools_active = True
+                if self._bridge_token:
+                    unregister_bridge_session(self._bridge_token)
+                    self._bridge_token = None
 
         self._collect_task = asyncio.ensure_future(
             self._collect_deltas(endpoint, session_id)
@@ -726,10 +815,7 @@ class OpencodeProviderSession(ProviderSession):
         # no replay, and the poller/messages are the safety net.
         await asyncio.sleep(0.25)
 
-        note = _runtime_note(
-            tools_active=self._tools_active,
-            builtin_tools_enabled=self._builtin_tools_enabled,
-        )
+        note = _TOOLS_RUNTIME_NOTE if self._tools_active else _RUNTIME_NOTE
         prompt_text = (
             "\n\n".join(
                 part for part in (self._system_text, self._user_text) if part
@@ -934,7 +1020,7 @@ class OpencodeProviderSession(ProviderSession):
             self._location_dir = None
         print(
             "[TOKEN USAGE] provider=opencode "
-            f"model={self._model_id} "
+            f"model={self._provider_id}/{self._model_id} "
             f"cost_usd={self._cost_usd}"
         )
 

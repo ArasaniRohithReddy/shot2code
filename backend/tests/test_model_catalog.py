@@ -17,6 +17,7 @@ from llm import (
 )
 from model_catalog import (
     DEPRECATED_MODELS,
+    LiveCopilotModel,
     ProviderCredentials,
     build_catalog,
     filter_selection,
@@ -95,7 +96,7 @@ class TestProviderAvailability:
             ProviderCredentials(
                 copilot_available=True,
                 copilot_login="octocat",
-                copilot_model_ids=("claude-opus-5", "gpt-5.6-sol"),
+                copilot_models=(LiveCopilotModel(id="claude-opus-5"), LiveCopilotModel(id="gpt-5.6-sol")),
             )
         )
 
@@ -165,7 +166,7 @@ class TestCatalogContents:
                 anthropic_api_key="key",
                 gemini_api_key="key",
                 copilot_available=True,
-                copilot_model_ids=("mai-code-1.1-flash", "gpt-6-astra"),
+                copilot_models=(LiveCopilotModel(id="mai-code-1.1-flash"), LiveCopilotModel(id="gpt-6-astra")),
             )
         )
 
@@ -184,30 +185,38 @@ class TestCatalogContents:
                 anthropic_api_key="key",
                 gemini_api_key="key",
                 copilot_available=True,
-                copilot_model_ids=("claude-opus-5",),
+                copilot_models=(LiveCopilotModel(id="claude-opus-5"),),
             )
         )
 
         for model in catalog.find_all():
             assert model.supports_video == (model.provider in {"gemini", "copilot"})
 
-    def test_copilot_ids_this_build_cannot_route_are_reported(self) -> None:
+    def test_unknown_live_copilot_models_are_offered_dynamically(self) -> None:
+        # A model the curated enum does not know is pickable the moment the
+        # plan lists it, as a dynamic `copilot`-runtime entry - no release
+        # needed, and nothing is reported unsupported by construction.
         catalog = build_catalog(
             ProviderCredentials(
                 copilot_available=True,
-                copilot_model_ids=("claude-opus-5", "brand-new-model-9"),
+                copilot_models=(LiveCopilotModel(id="claude-opus-5"), LiveCopilotModel(id="brand-new-model-9")),
             )
         )
 
         copilot = next(p for p in catalog.providers if p.id == "copilot")
-        assert [m.id for m in copilot.models] == [Llm.COPILOT_CLAUDE_OPUS_5.value]
-        assert copilot.unsupported_model_ids == ("brand-new-model-9",)
+        by_id = {m.id: m for m in copilot.models}
+        assert by_id[Llm.COPILOT_CLAUDE_OPUS_5.value].runtime == "native"
+        dynamic = by_id["copilot/brand-new-model-9"]
+        assert dynamic.runtime == "copilot"
+        assert dynamic.wire_model == "brand-new-model-9"
+        assert dynamic.label == "Brand New Model 9"
+        assert copilot.unsupported_model_ids == ()
 
     def test_duplicate_live_copilot_ids_are_collapsed(self) -> None:
         catalog = build_catalog(
             ProviderCredentials(
                 copilot_available=True,
-                copilot_model_ids=("claude-opus-5", "claude-opus-5"),
+                copilot_models=(LiveCopilotModel(id="claude-opus-5"), LiveCopilotModel(id="claude-opus-5")),
             )
         )
 
@@ -278,7 +287,7 @@ class TestStaleSelectionIds:
             ProviderCredentials(
                 openai_api_key="key",
                 copilot_available=True,
-                copilot_model_ids=("claude-opus-5",),
+                copilot_models=(LiveCopilotModel(id="claude-opus-5"),),
             )
         )
 

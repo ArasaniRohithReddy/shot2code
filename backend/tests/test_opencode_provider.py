@@ -43,7 +43,7 @@ from opencode_client import (
     OpencodeGenerationError,
     OpencodeUnavailableError,
     discover_opencode_endpoint,
-    is_offerable_free_vision_model,
+    is_offerable_service_vision_model,
 )
 
 
@@ -196,15 +196,21 @@ class TestDiscovery:
         assert by_id["muse-ember-1.1-free"].vision is True
         assert by_id["big-pickle"].vision is False
         assert by_id["someone-elses-model"].provider_id == "anthropic"
-        # The dynamic guardrails: free + vision + tools + chat + enabled,
-        # scoped to the service's own provider. A priced model the service
-        # lists under the same provider is never offerable.
+        # The dynamic guardrails: vision + tools + chat + enabled for every
+        # provider the service lists (connected providers bill their own
+        # accounts), plus $0-only for the service's own free pool - a priced
+        # model under the `opencode` provider itself is never offerable,
+        # while the same-priced model from a connected provider is.
         offerable = {
-            model.id
+            (model.provider_id, model.id)
             for model in snapshot.models
-            if is_offerable_free_vision_model(model)
+            if is_offerable_service_vision_model(model)
         }
-        assert offerable == {"muse-ember-1.1-free", "brand-new-vision-free"}
+        assert offerable == {
+            ("opencode", "muse-ember-1.1-free"),
+            ("opencode", "brand-new-vision-free"),
+            ("anthropic", "someone-elses-model"),
+        }
         assert by_id["priced-vision"].free is False
 
 
@@ -245,6 +251,36 @@ class TestCatalog:
         assert new_model.supports_video is False
         # The neutral template is internal only.
         assert new_model.model is not None
+
+    def test_connected_provider_models_are_offered_with_their_provider(
+        self,
+    ) -> None:
+        # A provider connected via OpenCode `/connect` lists its models
+        # through the same service; they appear under the OpenCode group
+        # with provider-qualified identities (billed by that provider).
+        from model_catalog import ProviderCredentials as _Creds
+
+        catalog = build_catalog(
+            _Creds(
+                opencode_available=True,
+                opencode_version="2.4.4",
+                opencode_models=(
+                    LiveOpencodeModel(
+                        id="claude-sonnet-4-5",
+                        name="Claude Sonnet 4.5",
+                        provider_id="anthropic",
+                    ),
+                ),
+            )
+        )
+        provider = next(p for p in catalog.providers if p.id == "opencode")
+        [model] = provider.models
+        assert model.id == "opencode/anthropic/claude-sonnet-4-5"
+        assert model.label == "Claude Sonnet 4.5"
+        assert model.family == "anthropic · Claude Sonnet 4.5"
+        assert model.runtime == "opencode"
+        assert model.wire_model == "claude-sonnet-4-5"
+        assert model.model is not None
 
     def test_unavailable_service_offers_nothing(self) -> None:
         catalog = build_catalog(ProviderCredentials())
@@ -292,9 +328,15 @@ class TestCatalog:
 
 class TestModelIdentity:
     def test_selection_id_round_trips_a_discovered_model_id(self) -> None:
+        # Legacy free-pool shape (saved selections from the free-only catalog).
         assert parse_opencode_selection_id("opencode/brand-new-vision-free") == (
-            "brand-new-vision-free"
+            "opencode",
+            "brand-new-vision-free",
         )
+        # Connected-provider shape: provider segment + encoded model id.
+        assert parse_opencode_selection_id(
+            "opencode/anthropic/claude-sonnet-4-5"
+        ) == ("anthropic", "claude-sonnet-4-5")
         assert parse_opencode_selection_id("opencode/") is None
         assert parse_opencode_selection_id("gpt-5.5 (high thinking)") is None
         specs, unknown = parse_model_selections(
@@ -304,7 +346,16 @@ class TestModelIdentity:
         assert specs[0].is_opencode is True
         assert specs[0].runtime == "opencode"
         assert specs[0].wire_model == "brand-new-vision-free"
+        assert specs[0].opencode_provider_id == "opencode"
         assert specs[0].selection_id == "opencode/brand-new-vision-free"
+
+        connected, unknown_connected = parse_model_selections(
+            ["opencode/anthropic/claude-sonnet-4-5"]
+        )
+        assert unknown_connected == ()
+        assert connected[0].opencode_provider_id == "anthropic"
+        assert connected[0].wire_model == "claude-sonnet-4-5"
+        assert connected[0].selection_id == "opencode/anthropic/claude-sonnet-4-5"
 
     def test_factory_builds_a_session_without_any_key(self) -> None:
         session = create_provider_session(
@@ -316,7 +367,7 @@ class TestModelIdentity:
             anthropic_api_key=None,
             gemini_api_key=None,
             replicate_api_key=None,
-            opencode_model_id="brand-new-vision-free",
+            opencode_model_ref=("opencode", "brand-new-vision-free"),
         )
         assert isinstance(session, OpencodeProviderSession)
 
@@ -623,7 +674,7 @@ class TestGenerationSelectionCounts:
             openai_api_key="key",
             anthropic_api_key="key",
             gemini_api_key="key",
-            selected_specs=[ModelRunSpec.opencode("muse-ember-1.1-free")],
+            selected_specs=[ModelRunSpec.opencode("opencode", "muse-ember-1.1-free")],
             **self._OPENCODE_FIELDS,
         )
         assert [spec.selection_id for spec in selection.specs] == [
@@ -650,7 +701,7 @@ class TestGenerationSelectionCounts:
             openai_api_key="key",
             anthropic_api_key="key",
             gemini_api_key="key",
-            selected_specs=[ModelRunSpec.opencode("muse-ember-1.1-free")],
+            selected_specs=[ModelRunSpec.opencode("opencode", "muse-ember-1.1-free")],
         )
         assert len(selection.specs) == 4
         assert "Fell back to automatic model selection." in selection.notices
@@ -934,6 +985,117 @@ class TestStreamEventsParams:
         query = parse_qs(seen_urls[0].split("?", 1)[1])
         assert len(query["types"]) == 7
         assert "session.tool.input.started" in query["types"]
+
+
+class TestMcpAndSkillsInjection:
+    def test_mcp_config_converts_only_trusted_write_allowed_servers(self) -> None:
+        from integrations.config import McpServerSettings
+        from integrations.copilot_sdk import build_opencode_mcp_config
+
+        result = build_opencode_mcp_config(
+            [
+                McpServerSettings(
+                    id="1",
+                    key="probe",
+                    name="Probe",
+                    enabled=True,
+                    trusted=True,
+                    transport="stdio",
+                    command="python",
+                    args=("-m", "probe"),
+                    env={"TOKEN": "x"},
+                    working_directory="/tmp/work",
+                    timeout_ms=5000,
+                    allow_write_tools=True,
+                ),
+                McpServerSettings(
+                    id="2",
+                    key="docs",
+                    name="Docs",
+                    enabled=True,
+                    trusted=True,
+                    transport="http",
+                    url="https://example.com/mcp",
+                    headers={"Authorization": "Bearer y"},
+                    allow_write_tools=True,
+                ),
+                # Trusted but read-only: OpenCode has no per-tool gate, so it
+                # must not be injected (would silently gain write tools).
+                McpServerSettings(
+                    id="3",
+                    key="readonly",
+                    name="Readonly",
+                    enabled=True,
+                    trusted=True,
+                    transport="http",
+                    url="https://example.com/ro",
+                    allow_write_tools=False,
+                ),
+                McpServerSettings(
+                    id="4",
+                    key="untrusted",
+                    name="Untrusted",
+                    enabled=True,
+                    trusted=False,
+                    transport="stdio",
+                    command="python",
+                    allow_write_tools=True,
+                ),
+            ]
+        )
+        assert result["probe"] == {
+            "type": "local",
+            "command": ["python", "-m", "probe"],
+            "environment": {"TOKEN": "x"},
+            "disabled": False,
+            "cwd": "/tmp/work",
+            "timeout": {"execution": 5000},
+        }
+        assert result["docs"]["type"] == "remote"
+        assert result["docs"]["oauth"] is False
+        assert "readonly" not in result
+        assert "untrusted" not in result
+
+    def test_write_mcp_config_round_trips(self, tmp_path: Any) -> None:
+        from agent.providers.opencode import _write_mcp_config
+
+        path = _write_mcp_config(
+            str(tmp_path), {"probe": {"type": "local", "command": ["python"]}}
+        )
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+        assert parsed["mcp"]["probe"]["type"] == "local"
+
+    def test_copy_enabled_skills_bounds_and_name_validation(
+        self, tmp_path: Any
+    ) -> None:
+        from agent.providers.opencode import _copy_enabled_skills
+
+        good = tmp_path / "src-good" / "probe-skill"
+        good.mkdir(parents=True)
+        (good / "SKILL.md").write_text(
+            "---\nname: probe-skill\ndescription: Probe.\n---\nBody\n",
+            encoding="utf-8",
+        )
+        (good / "notes.txt").write_text("notes", encoding="utf-8")
+
+        binary = tmp_path / "src-binary" / "binary-skill"
+        binary.mkdir(parents=True)
+        (binary / "SKILL.md").write_text(
+            "---\nname: binary-skill\ndescription: Binary.\n---\nBody\n",
+            encoding="utf-8",
+        )
+        (binary / "payload.exe").write_bytes(b"MZ")
+
+        dest_root = tmp_path / "loc"
+        dest_root.mkdir()
+        copied = _copy_enabled_skills(
+            str(dest_root), [str(good), str(binary), str(tmp_path / "missing")]
+        )
+        assert copied == 1
+        assert (
+            dest_root / ".opencode" / "skills" / "probe-skill" / "SKILL.md"
+        ).is_file()
+        assert not (dest_root / ".opencode" / "skills" / "binary-skill").exists()
 
 
 class TestMessageParsing:

@@ -434,7 +434,8 @@ class AgentEngine:
         prompt_messages: List[ChatCompletionMessageParam],
         byok_connection: Optional[ByokConnection] = None,
         byok_wire_model: Optional[str] = None,
-        opencode_model_id: Optional[str] = None,
+        opencode_model_ref: Optional[tuple[str, str]] = None,
+        copilot_model_api_name: Optional[str] = None,
     ) -> str:
         self.tool_runtime.input_images = self._extract_input_images(prompt_messages)
         seed_file_state_from_messages(self.file_state, prompt_messages)
@@ -476,7 +477,8 @@ class AgentEngine:
             byok_wire_model=byok_wire_model,
             # The local OpenCode service's model id, when the selection is a
             # discovered OpenCode identity.
-            opencode_model_id=opencode_model_id,
+            opencode_model_ref=opencode_model_ref,
+            copilot_model_api_name=copilot_model_api_name,
         )
         try:
             result = await self._run_with_session(session)

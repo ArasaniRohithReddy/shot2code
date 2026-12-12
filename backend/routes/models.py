@@ -18,9 +18,10 @@ from integrations.config import (
     parse_integration_settings,
 )
 from llm import ModelProvider
-from opencode_client import get_opencode_snapshot, is_offerable_free_vision_model
+from opencode_client import get_opencode_snapshot, is_offerable_service_vision_model
 from model_catalog import (
     CatalogModel,
+    LiveCopilotModel,
     LiveOpencodeModel,
     ModelCatalog,
     ProviderCredentials,
@@ -179,20 +180,24 @@ async def _catalog_for(
             gemini_api_key=gemini_key or GEMINI_API_KEY,
             copilot_available=snapshot.available,
             copilot_login=snapshot.login,
-            copilot_model_ids=tuple(
-                str(model["id"])
+            copilot_models=tuple(
+                LiveCopilotModel(
+                    id=str(model["id"]), name=str(model.get("name") or "")
+                )
                 for model in snapshot.models
                 if bool(model.get("vision"))
             ),
             opencode_available=opencode_snapshot.available,
             opencode_version=opencode_snapshot.version,
             # Dynamic discovery with guardrails: whatever the running
-            # service lists in its free pool right now (vision + tools +
-            # chat + $0 tiers). No maintained model list on either side.
+            # service lists right now (vision + tools + chat; $0 tiers only
+            # for its own free pool). No maintained model list on either side.
             opencode_models=tuple(
-                LiveOpencodeModel(id=model.id, name=model.name)
+                LiveOpencodeModel(
+                    id=model.id, name=model.name, provider_id=model.provider_id
+                )
                 for model in opencode_snapshot.models
-                if is_offerable_free_vision_model(model)
+                if is_offerable_service_vision_model(model)
             ),
             request_providers=frozenset(request_providers),
             byok=byok,

@@ -452,10 +452,12 @@ export interface McpRuntimeScope {
 /**
  * Which variants of a run will actually see MCP tools.
  *
- * MCP is an SDK feature, so only Copilot subscription models and BYOK
- * selections get it. A native OpenAI/Anthropic/Gemini variant runs on its own
- * client and never sees an MCP tool, which is worth stating in the UI rather
- * than leaving people to infer it from an empty activity list.
+ * Copilot subscription models and BYOK selections get it through the SDK.
+ * OpenCode selections get it through the local service, but only servers
+ * the user also marked write-allowed are injected there (OpenCode config
+ * has no per-tool read-only gate). A native OpenAI/Anthropic/Gemini variant
+ * runs on its own client and never sees an MCP tool, which is worth stating
+ * in the UI rather than leaving people to infer it from an empty feed.
  */
 export function mcpRuntimeScope(
   settings: ByokMcpSettingsSlice,
@@ -468,7 +470,12 @@ export function mcpRuntimeScope(
   const excludedModelIds = selection.filter((modelId) => {
     if (byokIds.has(modelId)) return false;
     const provider = providerOf(modelId);
-    if (provider === "copilot" || provider === "sdk-byok") return false;
+    if (
+      provider === "copilot" ||
+      provider === "sdk-byok" ||
+      provider === "opencode"
+    )
+      return false;
     return provider !== undefined;
   });
 
@@ -519,7 +526,7 @@ export function describeMcpScope(scope: McpRuntimeScope): string {
     scope.excludedModelIds.length > 0
       ? ` Models on their own API (${scope.excludedModelIds.length}) do not see them.`
       : "";
-  return `MCP tools from ${names} are offered to GitHub Copilot and Copilot SDK BYOK options only.${excluded}`;
+  return `MCP tools from ${names} are offered to Copilot, Copilot SDK BYOK and OpenCode options (write-allowed servers only on OpenCode).${excluded}`;
 }
 
 /** Human-readable label for a selected id, for hints and warnings. */

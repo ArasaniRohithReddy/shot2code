@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterable
 from typing import Any, Literal, Mapping, Optional
 from urllib.parse import urlsplit
 
@@ -464,6 +465,61 @@ def summarize_tool_output(text: str, limit: int = MAX_TOOL_OUTPUT_CHARS) -> str:
     if len(collapsed) <= limit:
         return collapsed
     return f"{collapsed[:limit]}… ({len(collapsed)} chars)"
+
+
+def build_opencode_mcp_config(
+    servers: Iterable[McpServerSettings],
+) -> dict[str, Any]:
+    """Shot2code MCP servers as an OpenCode ``mcp`` config block.
+
+    Only enabled *and* trusted servers the user also marked write-allowed
+    are passed: OpenCode's config has no per-tool read-only gate equivalent
+    to the Copilot permission handler, so a read-only-marked server must not
+    silently gain write tools inside an OpenCode session. Verified live
+    against V2.4.4: a location ``opencode.jsonc`` with this shape connects
+    and its tools execute via codemode (``tools.<server>.<tool>()``).
+    """
+    config: dict[str, Any] = {}
+    for server in servers or []:
+        if not getattr(server, "is_active", False):
+            continue
+        if not getattr(server, "allow_write_tools", False):
+            continue
+        transport = getattr(server, "transport", None)
+        entry: dict[str, Any] | None = None
+        if transport == "stdio":
+            command = getattr(server, "command", None)
+            if not command:
+                continue
+            entry = {
+                "type": "local",
+                "command": [command, *list(getattr(server, "args", ()) or ())],
+                "environment": dict(getattr(server, "env", {}) or {}),
+                "disabled": False,
+            }
+            working_directory = getattr(server, "working_directory", None)
+            if working_directory:
+                entry["cwd"] = working_directory
+        elif transport in {"http", "sse"}:
+            url = getattr(server, "url", None)
+            if not url:
+                continue
+            entry = {
+                "type": "remote",
+                "url": url,
+                "headers": dict(getattr(server, "headers", {}) or {}),
+                "oauth": False,
+                "disabled": False,
+            }
+        if entry is None:
+            continue
+        timeout_ms = getattr(server, "timeout_ms", None)
+        if isinstance(timeout_ms, int) and timeout_ms > 0:
+            entry["timeout"] = {"execution": timeout_ms}
+        config[str(getattr(server, "key", ""))] = entry
+    # Drop any accidental empty-key entry from a malformed server record.
+    config.pop("", None)
+    return config
 
 
 def copilot_base_directory() -> str:

@@ -23,6 +23,12 @@ in this file; see the git history for those changes.
   search, images, preview) through a generated plugin with token-parked
   futures, falling back to complete-HTML text replies if the plugin does
   not load.
+- **Connected-provider models, MCP and Skills in OpenCode sessions.**
+  Models from providers connected via OpenCode's `/connect` are offered
+  alongside the free pool (billed by those providers); trusted,
+  write-allowed shot2code MCP servers are injected into OpenCode sessions;
+  enabled shot2code skills are copied into the session location. Built-in
+  tool executions surface in the activity feed.
 - **Opt-in agent built-in tools (both runtimes).** Settings can now
   explicitly enable Copilot/OpenCode built-in shell & file tools and the
   unbounded built-in web fetch per run. Both stay off by default:

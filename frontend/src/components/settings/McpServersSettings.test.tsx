@@ -72,7 +72,8 @@ test("explains itself and says nothing is configured yet", () => {
 test("states the runtime scope: Copilot and BYOK options only", () => {
   const html = render();
 
-  expect(html).toContain("GitHub Copilot options and Copilot SDK BYOK");
+  expect(html).toContain("GitHub Copilot options,");
+  expect(html).toContain("OpenCode options (write-allowed servers only there)");
   expect(html).toContain("never see them");
 });
 

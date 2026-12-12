@@ -91,21 +91,30 @@ class OpencodeModelInfo:
     free: bool = False
 
 
-def is_offerable_free_vision_model(model: OpencodeModelInfo) -> bool:
+def is_offerable_service_vision_model(model: OpencodeModelInfo) -> bool:
     """Whether a live service model may be offered for generation.
 
     Discovery is dynamic (no curated list to keep current), so the filter
-    carries the whole policy: it's the service's own ``opencode`` provider,
-    it takes image input, reports tool calling, is a chat type, is enabled,
-    and every cost tier the service publishes is zero.
+    carries the whole policy: it takes image input, reports tool calling,
+    is a chat type, and is enabled - for *every* provider the user connected
+    in OpenCode (``/connect``), whose models bill to that provider's own
+    account. The service's own ``opencode`` provider is the one exception:
+    only its $0 free-tier models are offered (every published cost tier
+    zero), so a Zen model OpenCode starts charging for drops out instead of
+    surprising anyone with a bill.
     """
-    return (
-        model.provider_id == "opencode"
-        and model.vision
-        and model.tools
-        and model.chat
-        and model.enabled
-        and model.free
+    if not (model.vision and model.tools and model.chat and model.enabled):
+        return False
+    if model.provider_id == "opencode":
+        return model.free
+    return True
+
+
+# Backwards-compatible name for the free-pool-only reading used by early
+# callers/tests; new code should use the service-wide filter above.
+def is_offerable_free_vision_model(model: OpencodeModelInfo) -> bool:
+    return model.provider_id == "opencode" and is_offerable_service_vision_model(
+        model
     )
 
 
@@ -320,7 +329,9 @@ async def stream_events(
     # errors by design) and every delta arrived via the message poller.
     params = [("types", event_type) for event_type in types]
     async with make_client(endpoint) as client:
-        async with client.stream("GET", "/api/event", params=params) as response:
+        async with client.stream(
+            "GET", "/api/event", params=cast(Any, params)
+        ) as response:
             response.raise_for_status()
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):

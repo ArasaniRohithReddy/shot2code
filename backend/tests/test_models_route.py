@@ -104,12 +104,17 @@ class TestModelCatalogEndpoint:
         assert copilot["available"] is True
         assert copilot["source_kind"] == "discovered"
         assert model_ids(copilot) == [
+            "copilot/brand-new-model-9",
             Llm.COPILOT_CLAUDE_OPUS_5.value,
             Llm.COPILOT_GPT_5_6_SOL.value,
         ]
-        # Text-only models are not offered at all; ids this build cannot route
-        # are named so the UI can explain their absence.
-        assert copilot["unsupported_model_ids"] == ["brand-new-model-9"]
+        # Text-only models are not offered at all; every live vision model
+        # is offered now (known ones native, unknown ones dynamic).
+        assert copilot["unsupported_model_ids"] == []
+        dynamic = next(
+            m for m in copilot["models"] if m["id"] == "copilot/brand-new-model-9"
+        )
+        assert dynamic["runtime"] == "copilot"
 
     def test_an_invalid_token_leaves_copilot_unavailable(
         self, client: TestClient

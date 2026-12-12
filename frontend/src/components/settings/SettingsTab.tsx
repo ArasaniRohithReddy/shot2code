@@ -934,7 +934,7 @@ function SettingsTab({ settings, setSettings, appTheme, setAppTheme }: Props) {
                         ? ` (v${opencodeState.version})`
                         : ""}
                       {opencodeKnownModelCount !== null
-                        ? ` — ${opencodeKnownModelCount} free-pool vision model${opencodeKnownModelCount === 1 ? "" : "s"} available`
+                        ? ` — ${opencodeKnownModelCount} vision model${opencodeKnownModelCount === 1 ? "" : "s"} available`
                         : ""}
                     </p>
                     <p className="mt-1 text-xs text-gray-500 dark:text-zinc-400">

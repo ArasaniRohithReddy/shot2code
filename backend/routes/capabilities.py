@@ -12,7 +12,7 @@ from copilot_auth import (
     probe_copilot_auth,
 )
 from copilot_login import LoginState, login_manager
-from opencode_client import get_opencode_snapshot, is_offerable_free_vision_model
+from opencode_client import get_opencode_snapshot, is_offerable_service_vision_model
 from preview_screenshot import (
     is_screenshot_preview_available,
     probe_screenshot_preview,
@@ -102,7 +102,7 @@ async def get_capabilities(refresh: bool = False) -> Capabilities:
         opencode_models=[
             CopilotModel(id=model.id, vision=model.vision)
             for model in opencode_snapshot.models
-            if is_offerable_free_vision_model(model)
+            if is_offerable_service_vision_model(model)
         ]
         if opencode_snapshot.available
         else [],
