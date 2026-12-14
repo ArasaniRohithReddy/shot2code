@@ -18,7 +18,7 @@ servers you explicitly enable and trust.
 <!-- Every image below has descriptive alt text; the summaries repeat the key
      detail so the gallery is usable without loading the images. -->
 
-The packaged v0.6.1 app has seven focused input tabs. See the
+The packaged v0.7.0 app has seven focused input tabs. See the
 [detailed input-tab guide](docs/INPUT-TABS.md) for prerequisites, limits,
 privacy boundaries, and the result each path creates.
 
@@ -107,6 +107,7 @@ Download the latest build from
 
 Because there is no signature to check, verify the download instead. Published
 SHA-256 checksums live in [`docs/releases/`](docs/releases/) —
+[v0.7.0](docs/releases/v0.7.0/SHA256SUMS.txt),
 [v0.6.1](docs/releases/v0.6.1/SHA256SUMS.txt),
 [v0.6.0](docs/releases/v0.6.0/SHA256SUMS.txt),
 [v0.5.2](docs/releases/v0.5.2/SHA256SUMS.txt),
