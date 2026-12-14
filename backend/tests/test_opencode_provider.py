@@ -3,9 +3,10 @@
 The live service cannot be a test dependency, so HTTP is faked with an
 httpx MockTransport and the SSE feed is replaced with a canned async
 iterator. What these pin down is shot2code's contract: discovery never
-returns a password, the catalog only offers curated vision models the
-running service still lists (with hedged free-tier wording), and a session
-is created tool-less with the flattened prompt and screenshot attachments.
+returns a password, the catalog only offers vision models the running
+service still lists (with hedged free-tier wording), sessions bridge
+canonical tools through parked plugin calls, and dangerous built-ins stay
+denied unless explicitly opted in.
 """
 
 import base64

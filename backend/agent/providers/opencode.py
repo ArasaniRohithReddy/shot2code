@@ -791,19 +791,23 @@ class OpencodeProviderSession(ProviderSession):
             self._session_id = session_id
 
         if bridge_wanted:
+            # Verification is advisory only. The plugin list lags session
+            # creation (verified live: empty right after create, yet the
+            # model's first step already sees the tools), so gating the
+            # prompt on it would randomly demote runs to text mode. Send the
+            # tools prompt regardless; if the plugin truly never loaded, the
+            # model adapts and replies with complete HTML text, which the
+            # engine finalizes - degradation, not failure. The bridge token
+            # stays registered until close for the same reason.
             self._tools_active = await self._verify_plugin_active(
                 endpoint, self._location_dir
             )
             if not self._tools_active:
-                # Degrade to the tool-less text path instead of failing:
-                # the model is told to reply with complete HTML text.
                 print(
-                    "[opencode] tool plugin did not activate; "
-                    "falling back to text-only generation"
+                    "[opencode] tool plugin not yet visible in plugin list; "
+                    "proceeding with bridged tools anyway (see _start)"
                 )
-                if self._bridge_token:
-                    unregister_bridge_session(self._bridge_token)
-                    self._bridge_token = None
+            self._tools_active = True
 
         self._collect_task = asyncio.ensure_future(
             self._collect_deltas(endpoint, session_id)
@@ -815,7 +819,10 @@ class OpencodeProviderSession(ProviderSession):
         # no replay, and the poller/messages are the safety net.
         await asyncio.sleep(0.25)
 
-        note = _TOOLS_RUNTIME_NOTE if self._tools_active else _RUNTIME_NOTE
+        note = _runtime_note(
+            tools_active=self._tools_active,
+            builtin_tools_enabled=self._builtin_tools_enabled,
+        )
         prompt_text = (
             "\n\n".join(
                 part for part in (self._system_text, self._user_text) if part

@@ -688,9 +688,9 @@ generated OpenCode plugin, with the same per-tool settings gating (e.g. web
 search still needs its provider configured; free-image search is keyless).
 OpenCode's own built-in shell/file/web tools stay denied by default, as
 Copilot's do; two explicit Settings switches ("Allow agent built-in shell &
-file tools" and "Allow built-in web page fetching (unbounded)", under
-Copilot web research) lift those denies per run for both runtimes, with the
-risks spelled out next to the switches. If the plugin ever fails to load,
+file tools" and "Allow built-in web page fetching (unbounded)" — shown
+under both Copilot web research and the OpenCode card) lift those denies
+per run for both runtimes, with the risks spelled out next to the switches. If the plugin ever fails to load,
 the session falls back to replying with the complete page as text. Video
 input is not offered for OpenCode models yet. MCP servers you enable and
 trust in shot2code (and mark write-allowed) are injected into OpenCode

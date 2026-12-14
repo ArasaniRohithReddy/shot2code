@@ -446,9 +446,8 @@ def _opencode_models(
             effort=None,
             status="available",
             recommended=False,
-            # Phase one runs OpenCode sessions tool-less and flattens any
-            # video to frames for image-only models; video input itself
-            # is not offered until that path is validated per model.
+            # Video is flattened to frames for image-only models; native
+            # video input is not offered until validated per model.
             supports_video=False,
             runtime="opencode",
             base_model_id=None,
