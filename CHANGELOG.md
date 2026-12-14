@@ -9,7 +9,32 @@ The released product version is the one in `desktop/package.json` — see
 [docs/RELEASING.md](docs/RELEASING.md). Versions before 0.3.0 were not tracked
 in this file; see the git history for those changes.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-14
+
+### Added
+
+- **OpenCode local-service provider.** A locally running OpenCode service
+  (discovered from its registration file, or `OPENCODE_BASE_URL`) appears as
+  its own model group, offering vision models discovered live from the
+  service — including OpenCode's free-tier pool, which OpenCode offers for
+  a limited time with daily limits on some models; retired or newly priced
+  models drop out automatically. GitHub Copilot and every other provider
+  are unchanged. OpenCode runs bridge shot2code's canonical tools (files,
+  search, images, preview) through a generated plugin with token-parked
+  futures, falling back to complete-HTML text replies if the plugin does
+  not load.
+- **Connected-provider models, MCP and Skills in OpenCode sessions.**
+  Models from providers connected via OpenCode's `/connect` are offered
+  alongside the free pool (billed by those providers); trusted,
+  write-allowed shot2code MCP servers are injected into OpenCode sessions;
+  enabled shot2code skills are copied into the session location. Built-in
+  tool executions surface in the activity feed.
+- **Opt-in agent built-in tools (both runtimes).** Settings can now
+  explicitly enable Copilot/OpenCode built-in shell & file tools and the
+  unbounded built-in web fetch per run. Both stay off by default:
+  canonical tools remain the bounded, previewed path, and built-in shell
+  execution / unbounded fetching carry the risks stated next to the
+  switches.
 
 ## [0.6.1] - 2026-10-05
 
@@ -942,7 +967,9 @@ real multi-file project you can edit, and previews run in a locked-down sandbox.
 - CodePen sharing requires explicit confirmation before any code leaves the
   device.
 
-[Unreleased]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.6.1...v0.7.0
+[0.6.1]: https://github.com/ArasaniRohithReddy/shot2code/releases/tag/v0.6.1
 [0.6.0]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.5.0...v0.5.1

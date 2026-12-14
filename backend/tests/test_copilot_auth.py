@@ -57,7 +57,7 @@ async def test_probe_does_not_publish_auth_before_models_finish(
     assert await second_probe is True
     assert copilot_auth.copilot_login() == "octocat"
     assert copilot_auth.copilot_models() == [
-        {"id": "vision-model", "vision": True}
+        {"id": "vision-model", "name": "", "vision": True}
     ]
 
 
@@ -98,7 +98,7 @@ async def test_explicit_token_uses_its_own_model_catalog(
 
     assert received_tokens == ["secret-token"]
     assert snapshot.login == "token-user"
-    assert snapshot.models == [{"id": "token-only-model", "vision": True}]
+    assert snapshot.models == [{"id": "token-only-model", "name": "", "vision": True}]
 
 
 @pytest.mark.asyncio

@@ -54,6 +54,21 @@ export interface Settings {
    * enables one search tool per session, never both.
    */
   copilotWebSearchEnabled: boolean;
+  /**
+   * Explicit opt-in for agent runtimes' own built-in shell/file tools
+   * (Copilot SDK built-ins; OpenCode `shell`/`edit` in its session
+   * location). Off by default: shot2code's canonical tools are the bounded,
+   * previewed path, and built-in edits happen on disk outside the engine's
+   * file state.
+   */
+  agentBuiltinToolsEnabled?: boolean;
+  /**
+   * Explicit opt-in for unbounded built-in web fetching (Copilot
+   * `web_fetch`, OpenCode `webfetch`). Off by default: the result cannot be
+   * bounded, labelled untrusted, or budgeted before the model reads it.
+   * shot2code's bounded `read_web_page` is the safe replacement.
+   */
+  agentBuiltinWebFetchEnabled?: boolean;
   editorTheme: EditorTheme;
   generatedCodeConfig: Stack;
   /**

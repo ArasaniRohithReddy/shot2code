@@ -12,7 +12,8 @@ import {
  * The provider/model catalog the pickers render.
  *
  * The backend owns what exists: GitHub Copilot is discovered live from the
- * signed-in plan, the API-key providers come from a validated list maintained
+ * signed-in plan, a local OpenCode service is discovered live from the models
+ * it lists, the API-key providers come from a validated list maintained
  * with shot2code, and `sdk-byok` is one run identity per base model a usable
  * BYOK connection can serve. The native groups are completely unaffected by
  * BYOK: they still need their own direct key and their credential source is
@@ -24,6 +25,7 @@ import {
 
 export type ProviderId =
   | "copilot"
+  | "opencode"
   | "openai"
   | "anthropic"
   | "gemini"
@@ -74,13 +76,15 @@ export type CredentialSource =
   | "request"
   | "environment"
   | "session"
-  | "sdk-byok";
+  | "sdk-byok"
+  | "local";
 
 const CREDENTIAL_SOURCES: CredentialSource[] = [
   "request",
   "environment",
   "session",
   "sdk-byok",
+  "local",
 ];
 
 const CREDENTIAL_SOURCE_LABELS: Record<CredentialSource, string> = {
@@ -88,6 +92,7 @@ const CREDENTIAL_SOURCE_LABELS: Record<CredentialSource, string> = {
   environment: "Backend .env",
   session: "Signed in",
   "sdk-byok": "Copilot SDK BYOK",
+  local: "Local OpenCode service",
 };
 
 export function credentialSourceLabel(
@@ -119,6 +124,7 @@ export interface CatalogCredentials {
 
 const PROVIDER_IDS: ProviderId[] = [
   "copilot",
+  "opencode",
   "openai",
   "anthropic",
   "gemini",
@@ -302,6 +308,9 @@ export function describeSelection(
         parsed?.baseModelId ??
         id.slice(id.lastIndexOf("/") + 1);
       return `BYOK · ${name}`;
+    }
+    if (runtimeOfSelectionId(id) === "opencode") {
+      return id.slice(id.indexOf("/") + 1);
     }
     return id.replace("copilot/", "");
   }

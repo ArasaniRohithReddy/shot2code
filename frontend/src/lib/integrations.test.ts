@@ -220,6 +220,18 @@ describe("model selections carry a runtime per pick", () => {
     ]);
   });
 
+  test("an opencode pick names the discovered model it addresses", () => {
+    expect(buildModelSelections(["opencode/brand-new-vision-free"])).toEqual([
+      {
+        id: "opencode/brand-new-vision-free",
+        baseModel: "gpt-5.5 (no thinking)",
+        runtime: "opencode",
+        wireModel: "brand-new-vision-free",
+        provider: "opencode",
+      },
+    ]);
+  });
+
   test("the same base model appears twice when the runtimes differ", () => {
     const entries = buildModelSelections([OPENAI_BASE, BYOK_ID]);
 
@@ -422,6 +434,17 @@ describe("MCP runtime scope", () => {
     expect(scope.appliesToCopilot).toBe(true);
     expect(scope.appliesToByok).toBe(false);
     expect(scope.excludedModelIds).toEqual([]);
+  });
+
+  test("applies to an OpenCode option too", () => {
+    const scope = mcpRuntimeScope(
+      settings(),
+      ["opencode/muse-ember-1.1-free"],
+      (modelId) =>
+        modelId.startsWith("opencode/") ? "opencode" : providerOf(modelId)
+    );
+    expect(scope.excludedModelIds).toEqual([]);
+    expect(describeMcpScope(scope)).toContain("OpenCode");
   });
 
   test("applies to a BYOK option too", () => {

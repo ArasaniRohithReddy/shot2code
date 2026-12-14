@@ -60,6 +60,7 @@ for package in (
 hiddenimports += [
     "routes.generate_code",
     "routes.ai_review",
+    "routes.opencode_bridge",
     "routes.design_assets",
     "routes.github_repository",
     "routes.screenshot",

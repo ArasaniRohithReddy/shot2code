@@ -59,6 +59,8 @@ from llm import (
     provider_for_model,
 )
 from model_catalog import (
+    LiveCopilotModel,
+    LiveOpencodeModel,
     ModelCatalog,
     ModelRunSpec,
     ProviderCredentials,
@@ -108,6 +110,7 @@ from uploaded_assets import (
 )
 from agent.runner import Agent
 from copilot_auth import get_copilot_snapshot
+from opencode_client import get_opencode_snapshot, is_offerable_service_vision_model
 from fs_logging.agent_runs import AgentRunRecorder
 from routes.model_choice_sets import (
     ALL_KEYS_MODELS_DEFAULT,
@@ -183,6 +186,10 @@ def _empty_metadata() -> Dict[str, Any]:
 
 def _error_provider(spec: "ModelRunSpec") -> str:
     """Which provider a failing variant should be blamed on."""
+    if spec.is_copilot:
+        return "copilot"
+    if spec.is_opencode:
+        return "opencode"
     if spec.is_byok:
         return "copilot-byok"
     return provider_for_model(spec.model)
@@ -442,6 +449,8 @@ class ExtractedParams:
     file_state: Dict[str, str] | None
     option_codes: List[str]
     copilot_web_search_enabled: bool = False
+    builtin_agent_tools_enabled: bool = False
+    builtin_web_fetch_enabled: bool = False
     copilot_use_logged_in_user: bool = True
     should_extract_assets: bool = True
     asset_base_url: str = ""
@@ -629,6 +638,15 @@ class ParameterExtractionStage:
         copilot_web_search_enabled = bool(
             params.get("copilotWebSearchEnabled", False)
         )
+        # Explicit per-run opt-ins for runtime built-in tools (both agent
+        # runtimes). Default off: canonical shot2code tools are the bounded
+        # path; these lift the denies/blocks only when the user enabled them.
+        builtin_agent_tools_enabled = bool(
+            params.get("agentBuiltinToolsEnabled", False)
+        )
+        builtin_web_fetch_enabled = bool(
+            params.get("agentBuiltinWebFetchEnabled", False)
+        )
         copilot_use_logged_in_user = bool(
             params.get("copilotUseLoggedInUser", True)
         )
@@ -700,6 +718,8 @@ class ParameterExtractionStage:
             input_mode=validated_input_mode,
             should_generate_images=should_generate_images,
             copilot_web_search_enabled=copilot_web_search_enabled,
+            builtin_agent_tools_enabled=builtin_agent_tools_enabled,
+            builtin_web_fetch_enabled=builtin_web_fetch_enabled,
             copilot_use_logged_in_user=copilot_use_logged_in_user,
             should_extract_assets=should_extract_assets,
             openai_api_key=openai_api_key,
@@ -741,6 +761,32 @@ class ParameterExtractionStage:
         return None
 
 
+async def _opencode_catalog_fields() -> tuple[
+    bool, str | None, tuple[LiveOpencodeModel, ...]
+]:
+    """Live local-service fields for a generation catalog.
+
+    Same conversion as the picker route: whatever the running service
+    lists in its free pool right now (guardrail-filtered), nothing cached
+    by hand. Without this, an explicit OpenCode pick filters out as
+    "not configured" here even though the picker offered it - the catalog
+    that *offers* a model and the catalog that *validates* a pick must be
+    built from the same snapshot.
+    """
+    snapshot = await get_opencode_snapshot()
+    return (
+        snapshot.available,
+        snapshot.version,
+        tuple(
+            LiveOpencodeModel(
+                id=model.id, name=model.name, provider_id=model.provider_id
+            )
+            for model in snapshot.models
+            if is_offerable_service_vision_model(model)
+        ),
+    )
+
+
 class ModelSelectionStage:
     """Turns a user's picks (or the lack of them) into what each variant runs."""
 
@@ -755,7 +801,10 @@ class ModelSelectionStage:
         anthropic_api_key: str | None = None,
         gemini_api_key: str | None = None,
         copilot_available: bool = False,
-        copilot_model_ids: Sequence[str] = (),
+        copilot_models: Sequence[LiveCopilotModel] = (),
+        opencode_available: bool = False,
+        opencode_version: str | None = None,
+        opencode_models: Sequence[LiveOpencodeModel] = (),
         selected_models: Sequence[Llm] = (),
         selected_specs: Sequence[ModelRunSpec] = (),
         unknown_selected_models: Sequence[str] = (),
@@ -771,7 +820,10 @@ class ModelSelectionStage:
                 anthropic_api_key=anthropic_api_key,
                 gemini_api_key=gemini_api_key,
                 copilot_available=copilot_available,
-                copilot_model_ids=tuple(copilot_model_ids),
+                copilot_models=tuple(copilot_models),
+                opencode_available=opencode_available,
+                opencode_version=opencode_version,
+                opencode_models=tuple(opencode_models),
             )
         )
         limit = variant_limit(generation_type, input_mode)
@@ -814,7 +866,7 @@ class ModelSelectionStage:
                 )
 
         try:
-            models = self._auto_models(
+            specs = self._auto_specs(
                 generation_type,
                 input_mode,
                 limit,
@@ -827,18 +879,51 @@ class ModelSelectionStage:
         if notices:
             notices.append("Fell back to automatic model selection.")
         return self._describe(
-            # Automatic selection is always native: BYOK is opt-in per pick.
+            # Automatic selection is native or dynamically discovered
+            # Copilot: BYOK/OpenCode stay opt-in per pick.
             ModelSelection(
-                specs=[ModelRunSpec.native(model) for model in models],
+                specs=list(specs),
                 notices=notices,
                 dropped=[],
             )
         )
 
+    def _auto_specs(
+        self,
+        generation_type: Literal["create", "update"],
+        input_mode: InputMode,
+        num_variants: int,
+        catalog: ModelCatalog,
+    ) -> List[ModelRunSpec]:
+        """Automatic lineup as run specs (Copilot may be dynamic)."""
+        available = set(catalog.available_providers)
+        if input_mode == "video" and "gemini" not in available:
+            copilot_specs = self._copilot_auto_specs(catalog)
+            if copilot_specs:
+                return _cycle(copilot_specs, NUM_VARIANTS_VIDEO)
+            raise Exception("No video-capable credentials")
+        if not (
+            {"openai", "anthropic", "gemini"} & available
+        ):
+            copilot_specs = self._copilot_auto_specs(catalog)
+            if not copilot_specs:
+                raise Exception("No usable credentials")
+            return _cycle(copilot_specs, num_variants)
+        models = self._auto_models(
+            generation_type, input_mode, num_variants, catalog
+        )
+        return [ModelRunSpec.native(model) for model in models]
+
     def _describe(self, selection: "ModelSelection") -> "ModelSelection":
         print("Variant models:")
         for index, spec in enumerate(selection.specs):
-            suffix = " (Copilot SDK BYOK)" if spec.is_byok else ""
+            suffix = (
+                " (OpenCode local service)"
+                if spec.is_opencode
+                else " (Copilot SDK BYOK)"
+                if spec.is_byok
+                else ""
+            )
             print(f"Variant {index + 1}: {spec.selection_id}{suffix}")
         for notice in selection.notices:
             print(f"Model selection notice: {notice}")
@@ -918,7 +1003,7 @@ class ModelSelectionStage:
         return _cycle(models, num_variants)
 
     def _copilot_auto_models(self, catalog: ModelCatalog) -> List[Llm]:
-        """Preferred Copilot models first, then whatever else the plan offers."""
+        """Preferred curated Copilot models the plan offers, in lineup order."""
         offered = {
             model.id
             for provider in catalog.providers
@@ -933,7 +1018,32 @@ class ModelSelectionStage:
             for model in COPILOT_MODELS
             if model.value in offered and model not in preferred
         ]
+        # Deterministic tail order (the enum set has no iteration contract).
+        remaining.sort(key=lambda model: model.value)
         return preferred + remaining
+
+    def _copilot_auto_specs(self, catalog: ModelCatalog) -> List[ModelRunSpec]:
+        """Automatic Copilot lineup: curated preferred first, then the rest.
+
+        Remaining offered models keep catalog order - curated enum models
+        as native specs, dynamically discovered ones as ``copilot`` specs -
+        so a plan-only lineup works with no enum knowledge at all.
+        """
+        specs: list[ModelRunSpec] = [
+            ModelRunSpec.native(model)
+            for model in self._copilot_auto_models(catalog)
+        ]
+        covered = {spec.selection_id for spec in specs}
+        for provider in catalog.providers:
+            if provider.id != "copilot" or not provider.available:
+                continue
+            for entry in provider.models:
+                if entry.id in covered:
+                    continue
+                api_name = entry.wire_model or entry.id.removeprefix("copilot/")
+                specs.append(ModelRunSpec.copilot(api_name))
+                covered.add(entry.id)
+        return specs
 
 
 class PromptCreationStage:
@@ -1000,6 +1110,8 @@ class AgenticGenerationStage:
         asset_base_url: str,
         option_codes: List[str] | None,
         copilot_web_search_enabled: bool = False,
+        builtin_agent_tools_enabled: bool = False,
+        builtin_web_fetch_enabled: bool = False,
         should_extract_assets: bool = True,
         generation_id: str | None = None,
         stack: str | None = None,
@@ -1028,6 +1140,8 @@ class AgenticGenerationStage:
         self.image_settings = image_settings
         self.should_generate_images = should_generate_images
         self.copilot_web_search_enabled = copilot_web_search_enabled
+        self.builtin_agent_tools_enabled = builtin_agent_tools_enabled
+        self.builtin_web_fetch_enabled = builtin_web_fetch_enabled
         self.should_extract_assets = should_extract_assets
         self.file_state = file_state
         self.asset_base_url = asset_base_url
@@ -1171,6 +1285,8 @@ class AgenticGenerationStage:
                 recorder=recorder,
                 integrations=self.integrations,
                 copilot_web_search_enabled=self.copilot_web_search_enabled,
+                builtin_agent_tools_enabled=self.builtin_agent_tools_enabled,
+                builtin_web_fetch_enabled=self.builtin_web_fetch_enabled,
                 web_search=self.web_search,
                 free_image_search=self.free_image_search,
                 icon_search=self.icon_search,
@@ -1181,6 +1297,17 @@ class AgenticGenerationStage:
                 prompt_messages,
                 byok_connection=self._byok_connection_for(spec),
                 byok_wire_model=spec.wire_model,
+                # Discovered local-service identity: the wire model is the
+                # service's live model id. Native/BYOK specs pass None.
+                opencode_model_ref=(
+                    (spec.opencode_provider_id or "opencode", spec.wire_model or "")
+                    if spec.is_opencode
+                    else None
+                ),
+                # Dynamically discovered Copilot model (not in the enum).
+                copilot_model_api_name=(
+                    spec.wire_model if spec.is_copilot else None
+                ),
             )
             if completion:
                 await self.send_message("setCode", completion, index, None, None)
@@ -1345,6 +1472,15 @@ class CodeGenerationMiddleware(Middleware):
             # providers have credentials and, for Copilot, which models the
             # signed-in plan currently lists.
             copilot_snapshot = await get_copilot_snapshot(params.copilot_github_token)
+            # The catalog that validates picks must offer the same models
+            # the picker offered - including the local OpenCode service's
+            # live free pool. Omitting it silently dropped every OpenCode
+            # pick and fell back to four automatic variants.
+            (
+                opencode_available,
+                opencode_version,
+                opencode_live_models,
+            ) = await _opencode_catalog_fields()
             catalog = build_catalog(
                 ProviderCredentials(
                     openai_api_key=params.openai_api_key,
@@ -1352,11 +1488,17 @@ class CodeGenerationMiddleware(Middleware):
                     gemini_api_key=params.gemini_api_key,
                     copilot_available=copilot_snapshot.available,
                     copilot_login=copilot_snapshot.login,
-                    copilot_model_ids=tuple(
-                        str(model["id"])
+                    copilot_models=tuple(
+                        LiveCopilotModel(
+                            id=str(model["id"]),
+                            name=str(model.get("name") or ""),
+                        )
                         for model in copilot_snapshot.models
                         if bool(model.get("vision"))
                     ),
+                    opencode_available=opencode_available,
+                    opencode_version=opencode_version,
+                    opencode_models=opencode_live_models,
                     # The BYOK runtime is its own provider group; the direct
                     # providers above are untouched by it.
                     byok=params.integrations.byok_summary,
@@ -1367,6 +1509,9 @@ class CodeGenerationMiddleware(Middleware):
             selection = await model_selector.select_models(
                 generation_type=params.generation_type,
                 input_mode=params.input_mode,
+                opencode_available=opencode_available,
+                opencode_version=opencode_version,
+                opencode_models=opencode_live_models,
                 selected_specs=params.selected_specs,
                 unknown_selected_models=params.unknown_selected_models,
                 retry_specs=params.retry_specs,
@@ -1410,6 +1555,12 @@ class CodeGenerationMiddleware(Middleware):
                 should_generate_images=context.extracted_params.should_generate_images,
                 copilot_web_search_enabled=(
                     context.extracted_params.copilot_web_search_enabled
+                ),
+                builtin_agent_tools_enabled=(
+                    context.extracted_params.builtin_agent_tools_enabled
+                ),
+                builtin_web_fetch_enabled=(
+                    context.extracted_params.builtin_web_fetch_enabled
                 ),
                 should_extract_assets=context.extracted_params.should_extract_assets,
                 file_state=context.extracted_params.file_state,

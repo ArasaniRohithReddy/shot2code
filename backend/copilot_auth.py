@@ -179,6 +179,7 @@ async def _collect_models(client: "copilot.CopilotClient") -> list[dict[str, obj
             models.append(
                 {
                     "id": model_id,
+                    "name": str(getattr(model, "name", "") or ""),
                     # screenshot-to-code is useless without image input, so the
                     # UI needs to distinguish these.
                     "vision": bool(getattr(supports, "vision", False)),

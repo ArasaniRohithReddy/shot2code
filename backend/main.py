@@ -35,8 +35,8 @@ configure_uploaded_asset_routes(app)
 DEFERRED_ROUTE_GROUPS = (
     (
         "generation",
-        ("routes.generate_code", "routes.ai_review"),
-        ("/generate-code", "/api/review/ai"),
+        ("routes.generate_code", "routes.ai_review", "routes.opencode_bridge"),
+        ("/generate-code", "/api/review/ai", "/api/opencode-bridge"),
     ),
     (
         "project tools",
@@ -114,6 +114,7 @@ async def log_debug_mode() -> None:
 @app.on_event("startup")
 async def start_optional_discovery() -> None:
     from copilot_auth import probe_copilot_auth
+    from opencode_client import probe_opencode
 
     optional_startup_tasks.start(
         "screenshot preview probe",
@@ -126,6 +127,13 @@ async def start_optional_discovery() -> None:
         "Copilot authentication probe",
         probe_copilot_auth,
         timeout_seconds=35,
+    )
+    optional_startup_tasks.start(
+        "OpenCode local service probe",
+        probe_opencode,
+        # One bounded localhost GET; the catalog route re-probes on demand
+        # when this warm-up found nothing (service started later).
+        timeout_seconds=10,
     )
 
 
