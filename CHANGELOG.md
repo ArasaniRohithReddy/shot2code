@@ -9,7 +9,7 @@ The released product version is the one in `desktop/package.json` — see
 [docs/RELEASING.md](docs/RELEASING.md). Versions before 0.3.0 were not tracked
 in this file; see the git history for those changes.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-14
 
 ### Added
 
@@ -967,7 +967,9 @@ real multi-file project you can edit, and previews run in a locked-down sandbox.
 - CodePen sharing requires explicit confirmation before any code leaves the
   device.
 
-[Unreleased]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.6.1...v0.7.0
+[0.6.1]: https://github.com/ArasaniRohithReddy/shot2code/releases/tag/v0.6.1
 [0.6.0]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/ArasaniRohithReddy/shot2code/compare/v0.5.0...v0.5.1
